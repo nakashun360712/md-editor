@@ -1,0 +1,187 @@
+// Google Drive REST v3 の薄いラッパー（本番用）。mock-drive.js と同じインターフェース。
+import { getToken, clearToken } from './auth.js';
+import { FOLDER_MIME, sortEntries } from './md-utils.js';
+
+const API = 'https://www.googleapis.com/drive/v3';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+const META_FIELDS = 'id,name,mimeType,modifiedTime,version,parents';
+
+export class DriveError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.name = 'DriveError';
+    this.status = status;
+  }
+}
+
+let authErrorHandler = null;
+
+/** 401 になったときに呼ばれるコールバック（バナー表示用）を登録する */
+export function setAuthErrorHandler(fn) {
+  authErrorHandler = fn;
+}
+
+function authFailed() {
+  clearToken();
+  if (authErrorHandler) authErrorHandler();
+  return new DriveError(401, '再ログインが必要です');
+}
+
+async function request(url, options = {}) {
+  const token = getToken();
+  if (!token) throw authFailed();
+  let res;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` },
+    });
+  } catch (e) {
+    throw new DriveError(0, 'ネットワークに接続できません');
+  }
+  if (res.status === 401) throw authFailed();
+  if (!res.ok) {
+    let message = res.statusText;
+    try {
+      const j = await res.json();
+      if (j.error && j.error.message) message = j.error.message;
+    } catch {
+      /* JSON でなければ statusText */
+    }
+    throw new DriveError(res.status, message);
+  }
+  return res;
+}
+
+const esc = (s) => String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+
+function jsonInit(method, body) {
+  return { method, headers: { 'Content-Type': 'application/json; charset=UTF-8' }, body: JSON.stringify(body) };
+}
+
+export async function listChildren(folderId) {
+  const all = [];
+  let pageToken = '';
+  do {
+    const params = new URLSearchParams({
+      q: `'${esc(folderId)}' in parents and trashed = false`,
+      fields: `nextPageToken, files(${META_FIELDS})`,
+      pageSize: '1000',
+    });
+    if (pageToken) params.set('pageToken', pageToken);
+    const res = await request(`${API}/files?${params}`);
+    const j = await res.json();
+    all.push(...(j.files || []));
+    pageToken = j.nextPageToken || '';
+  } while (pageToken);
+  return sortEntries(all);
+}
+
+export async function getMetadata(id) {
+  const res = await request(`${API}/files/${encodeURIComponent(id)}?fields=${META_FIELDS}`);
+  return res.json();
+}
+
+export async function readText(id) {
+  const res = await request(`${API}/files/${encodeURIComponent(id)}?alt=media`);
+  return res.text();
+}
+
+export async function readBlob(id) {
+  const res = await request(`${API}/files/${encodeURIComponent(id)}?alt=media`);
+  return res.blob();
+}
+
+export async function updateText(id, text) {
+  const res = await request(
+    `${UPLOAD}/files/${encodeURIComponent(id)}?uploadType=media&fields=id,version,modifiedTime`,
+    { method: 'PATCH', headers: { 'Content-Type': 'text/markdown; charset=UTF-8' }, body: text },
+  );
+  return res.json();
+}
+
+async function multipartCreate(parentId, name, mimeType, content) {
+  const boundary = `----mdeditor${Math.random().toString(36).slice(2)}`;
+  const meta = JSON.stringify({ name, parents: [parentId], mimeType });
+  const body = new Blob([
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n`,
+    `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+    content,
+    `\r\n--${boundary}--`,
+  ]);
+  const res = await request(`${UPLOAD}/files?uploadType=multipart&fields=${META_FIELDS}`, {
+    method: 'POST',
+    headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+    body,
+  });
+  return res.json();
+}
+
+export function createText(parentId, name, text) {
+  return multipartCreate(parentId, name, 'text/markdown', text);
+}
+
+export async function createFolder(parentId, name) {
+  const res = await request(
+    `${API}/files?fields=${META_FIELDS}`,
+    jsonInit('POST', { name, parents: [parentId], mimeType: FOLDER_MIME }),
+  );
+  return res.json();
+}
+
+export function uploadBlob(parentId, name, blob) {
+  return multipartCreate(parentId, name, blob.type || 'application/octet-stream', blob);
+}
+
+export async function rename(id, newName) {
+  const res = await request(
+    `${API}/files/${encodeURIComponent(id)}?fields=${META_FIELDS}`,
+    jsonInit('PATCH', { name: newName }),
+  );
+  return res.json();
+}
+
+export async function trash(id) {
+  const res = await request(
+    `${API}/files/${encodeURIComponent(id)}?fields=id`,
+    jsonInit('PATCH', { trashed: true }),
+  );
+  return res.json();
+}
+
+export async function findChild(parentId, name, { folder = false } = {}) {
+  let q = `'${esc(parentId)}' in parents and name = '${esc(name)}' and trashed = false`;
+  q += folder ? ` and mimeType = '${FOLDER_MIME}'` : ` and mimeType != '${FOLDER_MIME}'`;
+  const params = new URLSearchParams({ q, fields: `files(${META_FIELDS})`, pageSize: '1' });
+  const res = await request(`${API}/files?${params}`);
+  const j = await res.json();
+  return (j.files && j.files[0]) || null;
+}
+
+/** 名前の完全一致でドライブ全体から探す（[[ノート名]] 用） */
+export async function findByName(name) {
+  const params = new URLSearchParams({
+    q: `name = '${esc(name)}' and trashed = false and mimeType != '${FOLDER_MIME}'`,
+    fields: `files(${META_FIELDS})`,
+    pageSize: '50',
+  });
+  const res = await request(`${API}/files?${params}`);
+  const j = await res.json();
+  return j.files || [];
+}
+
+export async function search(text) {
+  const params = new URLSearchParams({
+    q: `fullText contains '${esc(text)}' and trashed = false and name contains '.md'`,
+    fields: `files(${META_FIELDS})`,
+    pageSize: '50',
+  });
+  const res = await request(`${API}/files?${params}`);
+  const j = await res.json();
+  return j.files || [];
+}
+
+export async function getRootFolder() {
+  const res = await request(`${API}/files/root?fields=${META_FIELDS}`);
+  return res.json();
+}

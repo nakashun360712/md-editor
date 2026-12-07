@@ -1,0 +1,408 @@
+// サイドバーのフォルダツリー・検索・新規作成・名前変更・削除。
+import { FOLDER_MIME, isVisibleEntry } from './md-utils.js';
+import { promptText, confirmDialog, choiceDialog, toast } from './ui.js';
+
+const MAX_DEPTH = 20;
+
+/** id → メタデータのキャッシュと、ルートからの祖先たどり */
+export function createMetaCache(drive) {
+  const map = new Map();
+
+  async function get(id) {
+    if (map.has(id)) return map.get(id);
+    const m = await drive.getMetadata(id);
+    map.set(id, m);
+    return m;
+  }
+
+  return {
+    get,
+    put(m) {
+      map.set(m.id, m);
+    },
+    invalidate(id) {
+      map.delete(id);
+    },
+    clear() {
+      map.clear();
+    },
+    /**
+     * folderId の祖先をたどり、ルート直下から folderId までのフォルダのメタデータ配列を返す。
+     * folderId がルート自身なら []。ルート配下でなければ（最大20階層）null。
+     */
+    async chain(folderId, rootId) {
+      const out = [];
+      let cur = folderId;
+      for (let i = 0; i <= MAX_DEPTH; i++) {
+        if (cur === rootId) return out.reverse();
+        const m = await get(cur);
+        out.push(m);
+        cur = m.parents && m.parents[0];
+        if (!cur) return null;
+      }
+      return null;
+    },
+    /** id が ancestorId の配下（自身を含む）か */
+    async isInside(id, ancestorId) {
+      let cur = id;
+      for (let i = 0; i <= MAX_DEPTH && cur; i++) {
+        if (cur === ancestorId) return true;
+        try {
+          const m = await get(cur);
+          cur = m.parents && m.parents[0];
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    },
+  };
+}
+
+function h(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+
+/**
+ * @param {object} o
+ * @param {HTMLElement} o.treeEl ツリー表示領域
+ * @param {HTMLElement} o.resultsEl 検索結果表示領域
+ * @param {HTMLInputElement} o.searchEl
+ * @param {object} o.buttons {newNote, newFolder, reload}
+ * @param {object} o.drive
+ * @param {ReturnType<typeof createMetaCache>} o.meta
+ * @param {(entry) => void} o.onOpen ノートを開く
+ * @param {(entry) => void} o.onRenamed
+ * @param {(entry) => void} o.onDeleted
+ */
+export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, onOpen, onRenamed, onDeleted }) {
+  let root = null;
+  const children = new Map(); // folderId -> entries[]
+  const expanded = new Set();
+  const loading = new Set();
+  let activeFileId = null;
+  let targetFolderId = null;
+
+  async function loadFolder(id, force = false) {
+    if (!force && children.has(id)) return;
+    if (loading.has(id)) return;
+    loading.add(id);
+    try {
+      const list = await drive.listChildren(id);
+      list.forEach((e) => meta.put(e));
+      children.set(id, list);
+    } catch (e) {
+      toast(`読み込みに失敗しました: ${e.message}`, { error: true });
+      if (!children.has(id)) children.set(id, []);
+    } finally {
+      loading.delete(id);
+    }
+  }
+
+  function render() {
+    treeEl.replaceChildren();
+    if (!root) return;
+    const rootRow = h('div', 'tree-row folder root');
+    if (targetFolderId === root.id) rootRow.classList.add('selected');
+    rootRow.append(h('span', 'tree-icon', '📁'), h('span', 'tree-name', root.name));
+    rootRow.addEventListener('click', () => {
+      targetFolderId = root.id;
+      render();
+    });
+    treeEl.appendChild(rootRow);
+    treeEl.appendChild(renderList(root.id, 0));
+  }
+
+  function renderList(folderId, depth) {
+    const ul = h('ul', 'tree-list');
+    const list = children.get(folderId);
+    if (!list) {
+      ul.appendChild(h('li', 'tree-loading', '読み込み中…'));
+      return ul;
+    }
+    const visible = list.filter(isVisibleEntry);
+    if (!visible.length && depth === 0) ul.appendChild(h('li', 'tree-loading', 'ノートがありません'));
+    for (const entry of visible) {
+      const isFolder = entry.mimeType === FOLDER_MIME;
+      const li = h('li', 'tree-item');
+      const row = h('div', 'tree-row');
+      row.style.paddingLeft = `${8 + (depth + 1) * 14}px`;
+      if (isFolder) {
+        row.classList.add('folder');
+        if (entry.id === targetFolderId) row.classList.add('selected');
+        row.append(
+          h('span', 'tree-caret', expanded.has(entry.id) ? '▾' : '▸'),
+          h('span', 'tree-icon', '📁'),
+        );
+      } else {
+        row.classList.add('file');
+        if (entry.id === activeFileId) row.classList.add('active');
+        row.append(h('span', 'tree-caret', ''), h('span', 'tree-icon', '📄'));
+      }
+      row.appendChild(h('span', 'tree-name', isFolder ? entry.name : entry.name.replace(/\.md$/i, '')));
+      const more = h('button', 'tree-more', '…');
+      more.type = 'button';
+      more.setAttribute('aria-label', `${entry.name} のメニュー`);
+      more.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openMenu(entry, folderId);
+      });
+      row.appendChild(more);
+      row.addEventListener('click', () => (isFolder ? toggleFolder(entry) : onOpen(entry)));
+      li.appendChild(row);
+      if (isFolder && expanded.has(entry.id)) li.appendChild(renderList(entry.id, depth + 1));
+      ul.appendChild(li);
+    }
+    return ul;
+  }
+
+  async function toggleFolder(entry) {
+    targetFolderId = entry.id;
+    if (expanded.has(entry.id)) {
+      expanded.delete(entry.id);
+      render();
+      return;
+    }
+    expanded.add(entry.id);
+    render();
+    await loadFolder(entry.id);
+    render();
+  }
+
+  async function openMenu(entry, parentId) {
+    const choice = await choiceDialog({
+      title: entry.name,
+      choices: [
+        { label: '名前を変更', value: 'rename' },
+        { label: '削除（ゴミ箱へ）', value: 'delete', variant: 'danger' },
+      ],
+    });
+    if (choice === 'rename') await renameEntry(entry, parentId);
+    if (choice === 'delete') await deleteEntry(entry, parentId);
+  }
+
+  async function checkDuplicate(parentId, name, isFolder, selfId) {
+    const dup = await drive.findChild(parentId, name, { folder: isFolder });
+    if (dup && dup.id !== selfId) return `同じ名前の${isFolder ? 'フォルダ' : 'ノート'}があります`;
+    return null;
+  }
+
+  async function renameEntry(entry, parentId) {
+    const isFolder = entry.mimeType === FOLDER_MIME;
+    const input = await promptText({
+      title: '名前を変更',
+      label: isFolder ? 'フォルダ名' : 'ノート名',
+      value: isFolder ? entry.name : entry.name.replace(/\.md$/i, ''),
+      okLabel: '変更',
+      validate: (v) => checkDuplicate(parentId, isFolder ? v : withMd(v), isFolder, entry.id),
+    });
+    if (!input) return;
+    const newName = isFolder ? input : withMd(input);
+    if (newName === entry.name) return;
+    try {
+      const updated = await drive.rename(entry.id, newName);
+      meta.invalidate(entry.id);
+      await loadFolder(parentId, true);
+      render();
+      onRenamed({ ...entry, ...updated, name: newName });
+    } catch (e) {
+      toast(`名前の変更に失敗しました: ${e.message}`, { error: true });
+    }
+  }
+
+  async function deleteEntry(entry, parentId) {
+    const isFolder = entry.mimeType === FOLDER_MIME;
+    const ok = await confirmDialog({
+      title: '削除の確認',
+      message: `「${entry.name}」をゴミ箱に移動しますか？${isFolder ? '（中身も一緒に移動します）' : ''}`,
+      okLabel: '削除',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await drive.trash(entry.id);
+      children.delete(entry.id);
+      expanded.delete(entry.id);
+      meta.invalidate(entry.id);
+      if (targetFolderId === entry.id) targetFolderId = root.id;
+      await loadFolder(parentId, true);
+      render();
+      onDeleted(entry);
+      toast('ゴミ箱に移動しました');
+    } catch (e) {
+      toast(`削除に失敗しました: ${e.message}`, { error: true });
+    }
+  }
+
+  const withMd = (n) => (/\.md$/i.test(n) ? n : `${n}.md`);
+
+  function currentTarget() {
+    return targetFolderId || (root && root.id);
+  }
+
+  async function newNote() {
+    if (!root) return;
+    const parentId = currentTarget();
+    const input = await promptText({
+      title: '新規ノート',
+      label: 'ノート名',
+      okLabel: '作成',
+      validate: (v) => checkDuplicate(parentId, withMd(v), false),
+    });
+    if (!input) return;
+    try {
+      const created = await drive.createText(parentId, withMd(input), '');
+      meta.put(created);
+      await reveal(parentId);
+      onOpen(created);
+    } catch (e) {
+      toast(`作成に失敗しました: ${e.message}`, { error: true });
+    }
+  }
+
+  async function newFolder() {
+    if (!root) return;
+    const parentId = currentTarget();
+    const input = await promptText({
+      title: '新規フォルダ',
+      label: 'フォルダ名',
+      okLabel: '作成',
+      validate: (v) => checkDuplicate(parentId, v, true),
+    });
+    if (!input) return;
+    try {
+      const created = await drive.createFolder(parentId, input);
+      meta.put(created);
+      expanded.add(created.id);
+      children.set(created.id, []);
+      targetFolderId = created.id;
+      await reveal(parentId);
+    } catch (e) {
+      toast(`作成に失敗しました: ${e.message}`, { error: true });
+    }
+  }
+
+  /** folderId を再読み込みし、ルートからそこまでを開いた状態で描画する */
+  async function reveal(folderId) {
+    const chain = await meta.chain(folderId, root.id);
+    if (chain) chain.forEach((f) => expanded.add(f.id));
+    await loadFolder(folderId, true);
+    render();
+  }
+
+  async function reload() {
+    if (!root) return;
+    meta.clear();
+    const ids = [root.id, ...expanded];
+    children.clear();
+    treeEl.classList.add('busy');
+    await Promise.all(ids.map((id) => loadFolder(id, true)));
+    treeEl.classList.remove('busy');
+    render();
+    toast('再読み込みしました', { duration: 1500 });
+  }
+
+  // ---- 検索 ----
+  async function runSearch(text) {
+    resultsEl.hidden = false;
+    treeEl.hidden = true;
+    resultsEl.replaceChildren(h('p', 'tree-loading', '検索中…'));
+    try {
+      const found = (await drive.search(text)).filter(isVisibleEntry);
+      const rows = [];
+      await Promise.all(
+        found.map(async (f) => {
+          try {
+            const chain = await meta.chain(f.parents && f.parents[0], root.id);
+            if (chain) rows.push({ entry: f, path: chain.map((c) => c.name).join(' / ') });
+          } catch {
+            /* 親が取れないものは除外 */
+          }
+        }),
+      );
+      rows.sort((a, b) => a.entry.name.localeCompare(b.entry.name, 'ja', { numeric: true }));
+      resultsEl.replaceChildren();
+      if (!rows.length) {
+        resultsEl.appendChild(h('p', 'tree-loading', '見つかりませんでした'));
+        return;
+      }
+      for (const { entry, path } of rows) {
+        const b = h('button', 'result');
+        b.type = 'button';
+        b.append(h('span', 'result-name', entry.name.replace(/\.md$/i, '')), h('span', 'result-path', path || root.name));
+        b.addEventListener('click', () => onOpen(entry));
+        resultsEl.appendChild(b);
+      }
+    } catch (e) {
+      resultsEl.replaceChildren(h('p', 'tree-loading', `検索に失敗しました: ${e.message}`));
+    }
+  }
+
+  function clearSearch() {
+    resultsEl.hidden = true;
+    treeEl.hidden = false;
+    resultsEl.replaceChildren();
+  }
+
+  searchEl.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    const q = searchEl.value.trim();
+    if (q) runSearch(q);
+    else clearSearch();
+  });
+  searchEl.addEventListener('input', () => {
+    if (!searchEl.value.trim()) clearSearch();
+  });
+  buttons.newNote.addEventListener('click', newNote);
+  buttons.newFolder.addEventListener('click', newFolder);
+  buttons.reload.addEventListener('click', reload);
+
+  return {
+    async setRoot(r) {
+      root = r;
+      children.clear();
+      expanded.clear();
+      targetFolderId = r.id;
+      activeFileId = null;
+      searchEl.value = '';
+      clearSearch();
+      render();
+      await loadFolder(r.id, true);
+      render();
+    },
+    /** 開いているノートを強調し、そのフォルダまで展開する。作成先もそのフォルダにする */
+    async setActive(fileId, parentId) {
+      activeFileId = fileId;
+      if (!root) return;
+      if (parentId) {
+        targetFolderId = parentId;
+        try {
+          const chain = await meta.chain(parentId, root.id);
+          if (chain) {
+            for (const f of chain) {
+              expanded.add(f.id);
+              await loadFolder(f.id);
+            }
+          }
+        } catch {
+          /* 展開できなくても強調だけはする */
+        }
+      }
+      render();
+    },
+    /** 指定フォルダの内容を読み直す（外部で作った別ファイルの反映など） */
+    async refreshFolder(folderId) {
+      if (children.has(folderId) || folderId === (root && root.id)) {
+        await loadFolder(folderId, true);
+        render();
+      }
+    },
+    reload,
+    newNote,
+    newFolder,
+  };
+}

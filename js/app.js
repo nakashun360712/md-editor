@@ -1,0 +1,355 @@
+// 起動・画面全体の状態管理・イベント。
+import { isClientIdSet, isDemo, storage } from './config.js';
+import * as auth from './auth.js';
+import { createMetaCache, createTree } from './tree.js';
+import { createEditor } from './editor.js';
+import { createPreview } from './preview.js';
+import { createImageInserter } from './images.js';
+import { toggleNthTask } from './md-utils.js';
+import { promptText, choiceDialog, pickFolderDialog, toast } from './ui.js';
+
+const $ = (id) => document.getElementById(id);
+const demo = isDemo();
+
+const el = {
+  banner: $('banner'),
+  bannerText: $('banner-text'),
+  bannerBtn: $('banner-btn'),
+  screen: $('screen'),
+  screenTitle: $('screen-title'),
+  screenMessage: $('screen-message'),
+  screenActions: $('screen-actions'),
+  app: $('app'),
+  main: $('main'),
+  docName: $('doc-name'),
+  status: $('save-status'),
+  btnMode: $('btn-mode'),
+  btnSplit: $('btn-split'),
+  btnDrawer: $('btn-drawer'),
+  scrim: $('scrim'),
+  preview: $('preview'),
+  textarea: $('editor'),
+};
+
+// ---------- 全画面メッセージ / バナー ----------
+function showScreen({ title, message, actions = [] }) {
+  el.app.hidden = true;
+  el.screen.hidden = false;
+  el.screenTitle.textContent = title;
+  el.screenMessage.textContent = message;
+  el.screenActions.replaceChildren();
+  for (const a of actions) {
+    const node = document.createElement(a.href ? 'a' : 'button');
+    node.className = `btn ${a.primary ? 'primary' : ''}`;
+    node.textContent = a.label;
+    if (a.href) node.href = a.href;
+    else {
+      node.type = 'button';
+      node.addEventListener('click', a.onClick);
+    }
+    el.screenActions.appendChild(node);
+  }
+}
+
+function showBanner(text, buttonLabel, onClick) {
+  el.bannerText.textContent = text;
+  el.bannerBtn.textContent = buttonLabel;
+  el.bannerBtn.onclick = onClick;
+  el.banner.hidden = false;
+}
+
+// ---------- 起動 ----------
+async function boot() {
+  let loginError = null;
+  if (!demo) {
+    const r = auth.handleRedirect();
+    if (r.error) loginError = r.error;
+    if (!isClientIdSet()) {
+      showScreen({
+        title: 'md-editor',
+        message: 'docs/SETUP.md の手順で CLIENT_ID を設定してください（js/config.js の CLIENT_ID）。設定前でも、デモモードで機能を試せます。',
+        actions: [{ label: 'デモモードを試す', href: `${location.pathname}?demo=1`, primary: true }],
+      });
+      return;
+    }
+    if (!auth.getToken()) {
+      showScreen({
+        title: 'md-editor',
+        message: loginError || 'Google ドライブにログインして始めます。',
+        actions: [
+          { label: 'Google でログイン', onClick: () => auth.signIn(), primary: true },
+          { label: 'デモモード', href: `${location.pathname}?demo=1` },
+        ],
+      });
+      return;
+    }
+  }
+
+  const drive = demo ? await import('./mock-drive.js') : await import('./drive.js');
+  if (!demo) {
+    drive.setAuthErrorHandler(() => showBanner('再ログインが必要です', 'ログイン', () => auth.signIn()));
+  }
+  await startMain(drive);
+}
+
+async function startMain(drive) {
+  el.screen.hidden = true;
+  el.app.hidden = false;
+  $('demo-badge').hidden = !demo;
+
+  const meta = createMetaCache(drive);
+  let root = null;
+  let mode = 'edit';
+  let previewTimer = null;
+
+  // ---- プレビュー ----
+  const previewContext = async () => {
+    const d = editor.getDoc();
+    if (!d || !root) throw new Error('ノートが開かれていません');
+    const chain = await meta.chain(d.parentId, root.id);
+    return { rootId: root.id, folderId: d.parentId, names: chain ? chain.map((c) => c.name) : [] };
+  };
+
+  function renderNow() {
+    clearTimeout(previewTimer);
+    if (mode !== 'edit') preview.render(editor.getText());
+  }
+  function scheduleRender() {
+    if (mode === 'edit') return;
+    clearTimeout(previewTimer);
+    previewTimer = setTimeout(renderNow, 200);
+  }
+
+  const preview = createPreview({
+    el: el.preview,
+    drive,
+    meta,
+    getContext: previewContext,
+    onToggleTask(n) {
+      editor.applyText(toggleNthTask(editor.getText(), n));
+      renderNow();
+    },
+    onOpenNote: (entry) => openFile(entry),
+  });
+
+  // ---- エディタ ----
+  let images = null;
+  const editor = createEditor({
+    textarea: el.textarea,
+    statusEl: el.status,
+    toolbarEl: $('toolbar'),
+    fileInput: $('image-input'),
+    drive,
+    onToggleMode: () => setMode(mode === 'edit' ? 'preview' : 'edit'),
+    onChange: scheduleRender,
+    onFolderChanged: (folderId) => tree.refreshFolder(folderId),
+    getImages: () => images,
+  });
+  images = createImageInserter({
+    drive,
+    api: editor.api,
+    getTarget: () => {
+      const d = editor.getDoc();
+      return d ? { docId: d.id, parentId: d.parentId } : null;
+    },
+  });
+  auth.setBeforeSignIn(() => editor.saveDraftNow());
+
+  // ---- ツリー ----
+  const tree = createTree({
+    treeEl: $('tree'),
+    resultsEl: $('results'),
+    searchEl: $('search'),
+    buttons: { newNote: $('btn-new-note'), newFolder: $('btn-new-folder'), reload: $('btn-reload') },
+    drive,
+    meta,
+    onOpen: (entry) => openFile(entry),
+    onRenamed(entry) {
+      const d = editor.getDoc();
+      if (d && entry.id === d.id) {
+        editor.setName(entry.name, entry.version);
+        showDocName(entry.name);
+      }
+    },
+    async onDeleted(entry) {
+      const d = editor.getDoc();
+      if (!d) return;
+      if (entry.id === d.id || (await meta.isInside(d.parentId, entry.id))) await closeDoc();
+    },
+  });
+
+  // ---- ノートを開く / 閉じる ----
+  function showDocName(name) {
+    el.docName.textContent = name ? name.replace(/\.md$/i, '') : 'ノートを選択してください';
+  }
+
+  async function openFile(entry) {
+    if (!isWide()) setSidebar(false);
+    try {
+      await editor.open(entry);
+    } catch (e) {
+      toast(`ノートを開けませんでした: ${e.message}`, { error: true });
+      return;
+    }
+    const d = editor.getDoc();
+    if (!d) return;
+    storage.set('lastFileId', d.id);
+    showDocName(d.name);
+    tree.setActive(d.id, d.parentId);
+    el.preview.scrollTop = 0;
+    renderNow();
+  }
+
+  async function closeDoc() {
+    storage.remove('lastFileId');
+    await editor.close();
+    showDocName(null);
+    el.preview.replaceChildren();
+  }
+
+  // ---- 名前変更（ヘッダー） ----
+  el.docName.addEventListener('click', async () => {
+    const d = editor.getDoc();
+    if (!d) return;
+    const input = await promptText({
+      title: '名前を変更',
+      label: 'ノート名',
+      value: d.name.replace(/\.md$/i, ''),
+      okLabel: '変更',
+      validate: async (v) => {
+        const name = /\.md$/i.test(v) ? v : `${v}.md`;
+        const dup = await drive.findChild(d.parentId, name);
+        return dup && dup.id !== d.id ? '同じ名前のノートがあります' : null;
+      },
+    });
+    if (!input) return;
+    const name = /\.md$/i.test(input) ? input : `${input}.md`;
+    if (name === d.name) return;
+    try {
+      const updated = await drive.rename(d.id, name);
+      meta.invalidate(d.id);
+      editor.setName(name, updated.version);
+      showDocName(name);
+      tree.refreshFolder(d.parentId);
+    } catch (e) {
+      toast(`名前の変更に失敗しました: ${e.message}`, { error: true });
+    }
+  });
+
+  // ---- 表示モード ----
+  const wideMQ = window.matchMedia('(min-width: 1100px)');
+  const desktopMQ = window.matchMedia('(min-width: 768px)');
+  const isWide = () => desktopMQ.matches;
+
+  function setMode(next) {
+    if (next === 'split' && !wideMQ.matches) next = 'edit';
+    mode = next;
+    el.main.dataset.mode = mode;
+    el.btnMode.textContent = mode === 'preview' ? '編集' : 'プレビュー';
+    el.btnSplit.classList.toggle('active', mode === 'split');
+    if (mode !== 'edit') renderNow();
+  }
+  el.btnMode.addEventListener('click', () => setMode(mode === 'preview' ? 'edit' : 'preview'));
+  el.btnSplit.addEventListener('click', () => setMode(mode === 'split' ? 'edit' : 'split'));
+  wideMQ.addEventListener('change', () => {
+    if (!wideMQ.matches && mode === 'split') setMode('edit');
+  });
+
+  // Cmd+S / Cmd+E をテキストエリア以外（プレビュー表示中など）でも効かせる
+  document.addEventListener('keydown', (e) => {
+    if (e.target === el.textarea || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
+    const k = e.key.toLowerCase();
+    if (k === 's') {
+      e.preventDefault();
+      editor.save();
+    } else if (k === 'e') {
+      e.preventDefault();
+      setMode(mode === 'edit' ? 'preview' : 'edit');
+    }
+  });
+
+  // ---- サイドバー ----
+  function setSidebar(open) {
+    el.app.classList.toggle('sidebar-open', open);
+  }
+  setSidebar(isWide());
+  desktopMQ.addEventListener('change', () => setSidebar(isWide()));
+  el.btnDrawer.addEventListener('click', () => setSidebar(!el.app.classList.contains('sidebar-open')));
+  el.scrim.addEventListener('click', () => setSidebar(false));
+
+  // ---- 設定 ----
+  $('btn-settings').addEventListener('click', async () => {
+    const choices = [{ label: 'ルートフォルダを変更', value: 'root' }];
+    choices.push(demo ? { label: 'デモモードを終了', value: 'exit' } : { label: 'ログアウト', value: 'logout', variant: 'danger' });
+    const c = await choiceDialog({ title: '設定', choices });
+    if (c === 'root') {
+      const picked = await pickFolderDialog(drive);
+      if (picked) await setRoot(picked);
+    } else if (c === 'logout') {
+      await editor.flush();
+      auth.signOut();
+      location.reload();
+    } else if (c === 'exit') {
+      location.href = location.pathname;
+    }
+  });
+
+  async function setRoot(picked, { keepNote = false } = {}) {
+    root = picked;
+    if (!demo) storage.set('rootFolder', picked);
+    meta.clear();
+    if (!keepNote) await closeDoc();
+    await tree.setRoot(picked);
+  }
+
+  // ---- 起動処理: ルートフォルダ ----
+  async function chooseRoot() {
+    const picked = await pickFolderDialog(drive);
+    if (picked) {
+      await setRoot(picked);
+      return true;
+    }
+    return false;
+  }
+
+  let stored = demo ? null : storage.get('rootFolder');
+  if (demo) {
+    try {
+      const top = await drive.listChildren('root');
+      const d = top.find((f) => f.name === 'デモ');
+      if (d) stored = { id: d.id, name: d.name };
+    } catch {
+      /* 下のフォルダ選択に任せる */
+    }
+  }
+  if (stored) {
+    await setRoot(stored, { keepNote: true });
+  } else if (!(await chooseRoot())) {
+    showScreen({
+      title: 'ルートフォルダが未設定です',
+      message: 'ノートを保存しているフォルダを選んでください。',
+      actions: [{ label: 'フォルダを選択', primary: true, onClick: () => location.reload() }],
+    });
+    return;
+  }
+
+  // ---- 最後に開いていたノートを開き直す ----
+  const lastId = storage.get('lastFileId');
+  if (lastId && root) {
+    try {
+      const m = await drive.getMetadata(lastId);
+      const chain = await meta.chain(m.parents && m.parents[0], root.id);
+      if (chain) await openFile(m);
+      else storage.remove('lastFileId');
+    } catch {
+      storage.remove('lastFileId');
+    }
+  }
+
+  setMode('edit');
+}
+
+boot().catch((e) => {
+  console.error(e);
+  showScreen({ title: 'エラー', message: `起動に失敗しました: ${e.message}`, actions: [{ label: '再読み込み', onClick: () => location.reload(), primary: true }] });
+});

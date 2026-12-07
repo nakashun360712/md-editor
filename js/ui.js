@@ -152,6 +152,50 @@ export function promptText({ title, label, value = '', okLabel = 'OK', placehold
   });
 }
 
+/**
+ * 複数の文字列入力を持つフォームモーダル。空欄も許す。キャンセルなら null、OK なら {key: 入力値(trim済み)}。
+ * fields: [{key, label, value, placeholder}]
+ */
+export function formDialog({ title, message, fields, okLabel = '保存' }) {
+  return openModal({
+    title,
+    build(box, close) {
+      if (message) box.appendChild(h('p', 'modal-message', message));
+      const form = h('form', 'modal-form');
+      const inputs = {};
+      fields.forEach((f, i) => {
+        form.appendChild(h('label', 'modal-label', f.label));
+        const input = h('input', 'modal-input');
+        input.type = 'text';
+        input.value = f.value || '';
+        input.placeholder = f.placeholder || '';
+        input.autocapitalize = 'off';
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        if (i === 0) input.dataset.autofocus = '1';
+        input.style.marginBottom = '10px';
+        form.appendChild(input);
+        inputs[f.key] = input;
+      });
+      const cancel = h('button', 'btn', 'キャンセル');
+      cancel.type = 'button';
+      cancel.addEventListener('click', () => close(null));
+      const ok = h('button', 'btn primary', okLabel);
+      ok.type = 'submit';
+      const row = h('div', 'modal-actions');
+      row.append(cancel, ok);
+      form.appendChild(row);
+      form.addEventListener('submit', (e) => {
+        e.preventDefault();
+        const out = {};
+        for (const f of fields) out[f.key] = inputs[f.key].value.trim();
+        close(out);
+      });
+      box.appendChild(form);
+    },
+  });
+}
+
 /** 選択肢モーダル（アクションシート）。選ばれた choice.value を返す。キャンセルなら null */
 export function choiceDialog({ title, message, choices, cancelLabel = 'キャンセル', dismissable = true }) {
   return openModal({

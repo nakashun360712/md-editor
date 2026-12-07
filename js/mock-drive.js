@@ -1,5 +1,6 @@
 // drive.js と同じインターフェースのメモリ内モック（デモモード用）。内容はリロードで消える。
 import { FOLDER_MIME, sortEntries } from './md-utils.js';
+import { formatDate } from './daily.js';
 
 export class DriveError extends Error {
   constructor(status, message) {
@@ -146,6 +147,91 @@ note('demo-daily-note', '2026-12-07.md', 'demo-daily', `# 2026-12-07
 - [ ] 買い物
 - [ ] メール返信
 `);
+
+// ---- デイリーノート用のデモデータ（すべて架空の内容。前日ノートは実際の今日の3日前の日付） ----
+{
+  const today = new Date();
+  const offset = (n) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + n);
+  const md = (d) => `${d.getMonth() + 1}/${d.getDate()}`;
+  const iso = (d) => formatDate(d, 'YYYY-MM-DD');
+  folder('demo-templates', 'templates', 'demo-root');
+  folder('demo-daily-folder', 'Daily', 'demo-root');
+  add({
+    id: 'demo-daily-config',
+    name: 'daily-notes.json',
+    mimeType: 'application/json',
+    parent: 'demo-hidden',
+    content: JSON.stringify({ format: 'YYYYMMDD', folder: 'Daily', template: 'templates/Daily Note Template' }, null, 2),
+  });
+  note('demo-daily-template', 'Daily Note Template.md', 'demo-templates', `<%*
+// デモ用の架空テンプレート。実行ブロックは実行されず取り除かれます。
+const today = tp.file.title;
+-%>
+#DailyNote
+
+# スケジュール
+
+- （ここに予定が入ります）
+
+# Daily Tasks
+
+- [ ] メールチェック
+
+# Heavy Tasks
+
+<% heavy || "- [ ] " %>
+
+# To do
+<% todo || "- [ ] " %>
+
+# 買い物リスト
+<% shop || "- [ ] " %>
+
+# 活動記録
+## 前日
+<% prevLog || "- " %>
+## 当日
+- 
+`);
+  note('demo-daily-prev', `${formatDate(offset(-3), 'YYYYMMDD')}.md`, 'demo-daily-folder', `#DailyNote
+
+# スケジュール
+
+- （ここに予定が入ります）
+
+# Daily Tasks
+
+- [ ] メールチェック
+
+# Heavy Tasks
+
+- [ ] 報告書の下書きを書く（締切 ${md(offset(0))}）
+- [x] 資料の整理が終わった
+- [ ] 発表スライドを作る（締め切り：${iso(offset(1))}）
+- [ ] 実験計画を見直す（締切：${md(offset(3))}）
+- [ ] 来月の準備をする（締切：${iso(offset(20))}）
+
+# To do
+- [ ] 友人に連絡する
+- [x] 本を返却する
+- [ ] 書類を提出する（締切 ${md(offset(2))}）
+
+# 買い物リスト
+- [ ] 牛乳
+- [x] 電池
+- [ ] ノート
+
+# 活動記録
+## 前日
+- 古い記録
+## 当日
+- 
+- 午前：報告書の構成を考えた
+- 午後：資料を整理した
+-
+  - 補足メモ
+`);
+}
 
 // ---- インターフェース ----
 export async function getRootFolder() {

@@ -9,6 +9,9 @@
   --danger: #d1343b;
   --hover: rgba(59, 111, 216, 0.1);
   --code-bg: #f1f2f4;
+  --color-red: #c62828;
+  --color-orange: #c25e00;
+  --color-yellow: #9a7400;
   --sab: env(safe-area-inset-bottom, 0px);
   --sat: env(safe-area-inset-top, 0px);
   --sal: env(safe-area-inset-left, 0px);
@@ -27,6 +30,9 @@
     --danger: #ff6b72;
     --hover: rgba(108, 155, 245, 0.16);
     --code-bg: #2a2c30;
+    --color-red: #ff6b6b;
+    --color-orange: #ffa94d;
+    --color-yellow: #f2d04b;
   }
 }
 
@@ -220,3 +226,7 @@ button, input, textarea { font: inherit; color: inherit; touch-action: manipulat
   padding: 4px 8px;
   margin-bottom: 8px;
 }
+
+/* ---- デイリーノート ---- */
+#btn-today { gap: 4px; }
+@media (max-width: 767.98px) { #btn-today .today-label { display: none; } }

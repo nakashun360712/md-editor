@@ -6,7 +6,8 @@ import { createEditor } from './editor.js';
 import { createPreview } from './preview.js';
 import { createImageInserter } from './images.js';
 import { toggleTaskOnLine } from './md-utils.js';
-import { promptText, choiceDialog, pickFolderDialog, toast } from './ui.js';
+import { promptText, choiceDialog, pickFolderDialog, formDialog, toast } from './ui.js';
+import { DAILY_DEFAULTS, resolveDailySettings, readVaultDailyConfig, ensureDailyNote } from './daily.js';
 
 const $ = (id) => document.getElementById(id);
 const demo = isDemo();
@@ -302,12 +303,17 @@ async function startMain(drive) {
 
   // ---- 設定 ----
   $('btn-settings').addEventListener('click', async () => {
-    const choices = [{ label: 'ルートフォルダを変更', value: 'root' }];
+    const choices = [
+      { label: 'ルートフォルダを変更', value: 'root' },
+      { label: 'デイリーノートの設定', value: 'daily' },
+    ];
     choices.push(demo ? { label: 'デモモードを終了', value: 'exit' } : { label: 'ログアウト', value: 'logout', variant: 'danger' });
     const c = await choiceDialog({ title: '設定', choices });
     if (c === 'root') {
       const picked = await pickFolderDialog(drive);
       if (picked) await setRoot(picked);
+    } else if (c === 'daily') {
+      await editDailySettings();
     } else if (c === 'logout') {
       await editor.flush();
       auth.signOut();
@@ -317,8 +323,75 @@ async function startMain(drive) {
     }
   });
 
+  // ---- デイリーノート（§11） ----
+  let vaultDaily = null; // .obsidian/daily-notes.json のキャッシュ（設定変更・ルート変更で捨てる）
+  let dailyBusy = false;
+  const dailyButtons = [$('btn-today'), $('btn-today-side')];
+
+  const dailyOverride = () => storage.get('dailySettings', {}) || {};
+
+  async function loadVaultDaily() {
+    if (!vaultDaily) vaultDaily = await readVaultDailyConfig(drive, root.id);
+    return vaultDaily;
+  }
+
+  async function openToday() {
+    if (dailyBusy || !root) return;
+    dailyBusy = true;
+    dailyButtons.forEach((b) => (b.disabled = true));
+    try {
+      const settings = resolveDailySettings(await loadVaultDaily(), dailyOverride());
+      const r = await ensureDailyNote({ drive, rootId: root.id, settings });
+      meta.put(r.entry);
+      for (const id of r.refresh) await tree.refreshFolder(id);
+      if (r.templateMissing) toast(`テンプレートが見つかりません: ${r.templateMissing}`, { error: true });
+      else if (r.unsupported) toast('テンプレートの一部に対応していない書式がありました');
+      await openFile(r.entry);
+    } catch (e) {
+      toast(`デイリーノートを開けませんでした: ${e.message}`, { error: true });
+    } finally {
+      dailyBusy = false;
+      dailyButtons.forEach((b) => (b.disabled = false));
+    }
+  }
+  dailyButtons.forEach((b) => b.addEventListener('click', openToday));
+  document.addEventListener('keydown', (e) => {
+    if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.key.toLowerCase() !== 'd') return;
+    e.preventDefault();
+    openToday();
+  });
+
+  async function editDailySettings() {
+    const vault = await loadVaultDaily();
+    const override = dailyOverride();
+    // 上書きが無い項目の初期値は .obsidian/daily-notes.json（無ければ既定値）の値
+    const base = {
+      folder: (typeof vault.folder === 'string' && vault.folder.trim()) || DAILY_DEFAULTS.folder,
+      format: (typeof vault.format === 'string' && vault.format.trim()) || DAILY_DEFAULTS.format,
+      template: (typeof vault.template === 'string' && vault.template.trim()) || DAILY_DEFAULTS.template,
+    };
+    const cur = (k) => (typeof override[k] === 'string' && override[k].trim()) || base[k];
+    const r = await formDialog({
+      title: 'デイリーノートの設定',
+      message: 'ルートフォルダからの相対パスで指定します。空にすると Obsidian の設定（.obsidian/daily-notes.json）か既定値に戻ります。',
+      fields: [
+        { key: 'folder', label: 'フォルダ', value: cur('folder'), placeholder: base.folder },
+        { key: 'format', label: '日付の形式（例: YYYYMMDD、YYYY-MM-DD）', value: cur('format'), placeholder: base.format },
+        { key: 'template', label: 'テンプレートのパス（空ならテンプレートなし）', value: cur('template'), placeholder: base.template },
+      ],
+    });
+    if (!r) return;
+    const next = {};
+    for (const k of ['folder', 'format', 'template']) if (r[k] && r[k] !== base[k]) next[k] = r[k];
+    if (Object.keys(next).length) storage.set('dailySettings', next);
+    else storage.remove('dailySettings');
+    vaultDaily = null;
+    toast('デイリーノートの設定を保存しました');
+  }
+
   async function setRoot(picked, { keepNote = false } = {}) {
     root = picked;
+    vaultDaily = null;
     if (!demo) storage.set('rootFolder', picked);
     meta.clear();
     if (!keepNote) await closeDoc();

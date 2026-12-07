@@ -303,3 +303,31 @@ export function buildImageLink(plan, fileName, noteFolderSegs) {
   const rel = relativeSegments(noteFolderSegs, [...plan.folderSegs, fileName]);
   return `![](${rel.map((s) => (s === '..' ? s : encodeURIComponent(s))).join('/')})`;
 }
+
+// ---------- vault の外にあるファイル（§13） ----------
+
+/**
+ * §12.2 で解決できなかったリンクのうち、ドライブ全体から名前で探す対象のファイル名（パス付きなら最後の要素）。
+ * `.md` のノートと、拡張子の無い名前（ノートへのリンク）は対象外なので null。
+ */
+export function outsideCandidateName(target) {
+  const { target: name } = parseLink(target);
+  if (!name) return null;
+  const base = name.split('/').pop().trim();
+  if (!base || /\.md$/i.test(base) || !hasExtLike(base)) return null;
+  return base;
+}
+
+/** vault 外の候補を、更新日時が新しい順に並べる（同じなら id 順で決定的に） */
+export function sortOutsideEntries(list) {
+  const t = (e) => {
+    const n = Date.parse(e.modifiedTime || '');
+    return Number.isNaN(n) ? 0 : n;
+  };
+  return [...list].sort((a, b) => t(b) - t(a) || String(a.id).localeCompare(String(b.id)));
+}
+
+/** リンクの後ろに付ける目印。同名が複数なら件数も出す */
+export function outsideMarkText(count) {
+  return count > 1 ? `（vault 外・同名 ${count} 件）` : '（vault 外）';
+}

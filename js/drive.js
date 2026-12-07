@@ -87,6 +87,12 @@ export async function readText(id) {
   return res.text();
 }
 
+/** 過去の版の本文（三方向マージの共通の祖先を取るため）。取れなければ DriveError（404 など） */
+export async function readRevisionText(id, revId) {
+  const res = await request(`${API}/files/${encodeURIComponent(id)}/revisions/${encodeURIComponent(revId)}?alt=media`);
+  return res.text();
+}
+
 export async function readBlob(id) {
   const res = await request(`${API}/files/${encodeURIComponent(id)}?alt=media`);
   return res.blob();
@@ -171,6 +177,46 @@ export async function findByName(name) {
   const res = await request(`${API}/files?${params}`);
   const j = await res.json();
   return j.files || [];
+}
+
+const MANY_NAMES_CHUNK = 30;
+
+/**
+ * 名前の完全一致で、ドライブ全体からまとめて探す（vault の外のファイルへのリンク用。§13）。
+ * 1回あたり最大 30 名前を1つの files.list で問い合わせ、超えたら分割する。フォルダとゴミ箱のファイルは除く。
+ * 名前の比較は NFC 正規化（Mac 由来の NFD の名前も拾うため、問い合わせには NFD の綴りも加える）。
+ * @param {string[]} names
+ * @returns {Promise<Map<string, object[]>>} NFC 正規化した名前 -> エントリの配列（見つからなければ空配列）
+ */
+export async function findManyByName(names) {
+  const keys = [...new Set(names.map((n) => String(n).normalize('NFC')))];
+  const result = new Map(keys.map((k) => [k, []]));
+  for (let i = 0; i < keys.length; i += MANY_NAMES_CHUNK) {
+    const chunk = keys.slice(i, i + MANY_NAMES_CHUNK);
+    const spellings = new Set();
+    for (const k of chunk) {
+      spellings.add(k);
+      spellings.add(k.normalize('NFD'));
+    }
+    const cond = [...spellings].map((n) => `name = '${esc(n)}'`).join(' or ');
+    let pageToken = '';
+    do {
+      const params = new URLSearchParams({
+        q: `(${cond}) and trashed = false and mimeType != '${FOLDER_MIME}'`,
+        fields: `nextPageToken, files(${META_FIELDS})`,
+        pageSize: '1000',
+      });
+      if (pageToken) params.set('pageToken', pageToken);
+      const res = await request(`${API}/files?${params}`);
+      const j = await res.json();
+      for (const f of j.files || []) {
+        const list = result.get(String(f.name).normalize('NFC'));
+        if (list) list.push(f);
+      }
+      pageToken = j.nextPageToken || '';
+    } while (pageToken);
+  }
+  return result;
 }
 
 /** 本文検索。.md だけに絞るのは呼び出し側（isVisibleEntry） */

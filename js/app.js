@@ -6,6 +6,7 @@ import { createEditor } from './editor.js';
 import { createPreview } from './preview.js';
 import { createImageInserter } from './images.js';
 import { createVaultIndex, readVaultAppConfig } from './vault-index.js';
+import { createOutsideLookup } from './outside.js';
 import { createLinkCompletion } from './link-completion.js';
 import { attachmentPlan, findHeadingLine } from './links.js';
 import { toggleTaskOnLine } from './md-utils.js';
@@ -109,6 +110,7 @@ async function startMain(drive) {
 
   const meta = createMetaCache(drive);
   const vault = createVaultIndex({ drive }); // §12.1 vault 全体の索引（[[リンク]] の解決と補完に使う）
+  const outside = createOutsideLookup({ drive }); // §13 vault の外にあるファイルの検索（セッション中キャッシュ。「更新」で捨てる）
   let root = null;
   let mode = 'edit';
   let previewTimer = null;
@@ -137,6 +139,7 @@ async function startMain(drive) {
     drive,
     meta,
     vault,
+    outside,
     getContext: previewContext,
     onToggleTask(lineIndex, renderedSource) {
       // プレビューを描画したあとに本文が変わっていたら、行番号がずれるので反映しない
@@ -221,6 +224,7 @@ async function startMain(drive) {
       else if (change.type === 'remove') vault.remove(change.id);
       else if (change.type === 'reload') {
         vaultApp = undefined;
+        outside.clear();
         vault.rebuild();
       }
     },
@@ -453,6 +457,7 @@ async function startMain(drive) {
     root = picked;
     vaultDaily = null;
     vaultApp = undefined;
+    outside.clear();
     vault.start(picked.id);
     if (!demo) storage.set('rootFolder', picked);
     meta.clear();

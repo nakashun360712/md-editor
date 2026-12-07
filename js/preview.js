@@ -1,9 +1,9 @@
 // プレビュー描画: marked → DOMPurify。チェックボックス操作・画像表示・[[リンク]]。
 import { marked } from 'https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.esm.js';
 import DOMPurify from 'https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.es.mjs';
-import { resolveRelativePath, collectTaskTexts, findTaskLines } from './md-utils.js';
-import { parseLink, linkLabel, resolveLink, fileKind, headingMatches } from './links.js';
-import { toast } from './ui.js';
+import { resolveRelativePath, collectTaskTexts, findTaskLines, formatDateTime } from './md-utils.js';
+import { parseLink, linkLabel, resolveLink, fileKind, headingMatches, outsideCandidateName, outsideMarkText } from './links.js';
+import { toast, choiceDialog } from './ui.js';
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic)$/i;
 const attr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -36,8 +36,9 @@ const TASK_DISABLED_NOTICE = 'このノートではプレビューのチェッ�
  * @param {(entry, opts?: {heading?: string}) => void} o.onOpenNote [[リンク]] で見つかったノート（heading は `#見出し` 付きのとき）
  * @param {object} o.meta createMetaCache の戻り値
  * @param {object} o.vault createVaultIndex の戻り値（[[リンク]] の解決に使う）
+ * @param {object} [o.outside] createOutsideLookup の戻り値（vault の外にあるファイルの検索。§13。無ければ探さない）
  */
-export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote, meta, vault }) {
+export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote, meta, vault, outside }) {
   const urlCache = new Map(); // キー -> Promise<objectURL>
   let renderSeq = 0;
   let taskLines = []; // data-md-task の番号 -> ソースの行番号
@@ -45,6 +46,7 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
   let tasksEnabled = false;
   let currentNonce = '';
   const wikiEntries = new WeakMap(); // 解決できた [[リンク]] の <a> -> 索引のエントリ
+  const outsideEntries = new WeakMap(); // vault 外で同名が複数見つかった [[リンク]] の <a> -> 候補の配列
 
   async function blobUrlFor(key, fileId) {
     if (!urlCache.has(key)) {
@@ -203,6 +205,9 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     const embed = a.dataset.wiki === 'embed';
     const label = a.dataset.label;
     if (!entry) {
+      a.classList.remove('checking');
+      a.removeAttribute('title');
+      a.textContent = label;
       a.classList.add('unresolved');
       a.dataset.state = 'missing';
       return;
@@ -223,6 +228,144 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     }
   }
 
+  // ---------- vault の外にあるファイル（§13） ----------
+  const viewUrl = (entry) => drive.fileViewUrl(entry.id);
+  const openInNewTab = (url) => window.open(url, '_blank', 'noopener,noreferrer');
+  const folderOf = (entry) => (entry.parents && entry.parents[0]) || null;
+  const folderTitle = (name) => `Drive 上のフォルダ: ${name || '（不明）'}`;
+
+  /** 解決できなかったリンクを「確認中」の薄い表示にしておく */
+  function markChecking(a) {
+    a.classList.add('checking');
+    a.dataset.state = 'checking';
+    a.title = '確認中';
+    a.textContent = `${a.dataset.label}（確認中…）`;
+  }
+
+  function checkingImageNode(name) {
+    const span = document.createElement('span');
+    span.className = 'img-checking';
+    span.textContent = `確認中: ${name}`;
+    return span;
+  }
+
+  /** 同名が複数あるときの選択モーダル（各候補のフォルダ名と更新日時）。選ばれたエントリ、キャンセルなら null（選択は記憶しない） */
+  async function chooseOutside(name, entries) {
+    const labels = await Promise.all(
+      entries.map(async (e) => `${(await outside.folderName(folderOf(e))) || '（不明なフォルダ）'}　${formatDateTime(e.modifiedTime)}`),
+    );
+    const id = await choiceDialog({
+      title: '同名のファイルが複数あります',
+      message: `「${name}」はドライブ内に ${entries.length} 件あります。どれを開きますか？`,
+      choices: entries.map((e, i) => ({ label: labels[i], value: e.id })),
+      cancelLabel: 'キャンセル',
+    });
+    return entries.find((e) => e.id === id) || null;
+  }
+
+  /** リンクの後ろの小さく薄い「（vault 外）」。同名が複数なら「（vault 外・同名 N 件）」のボタン（押すと選択モーダル） */
+  function outsideMarker(name, entries, onPick) {
+    const multi = entries.length > 1;
+    const m = document.createElement(multi ? 'button' : 'span');
+    m.className = 'outside-mark';
+    if (multi) m.type = 'button';
+    m.textContent = outsideMarkText(entries.length);
+    outside.folderName(folderOf(entries[0])).then((f) => {
+      m.title = multi ? `${folderTitle(f)}（押すと選べます）` : folderTitle(f);
+    });
+    if (multi) {
+      m.addEventListener('click', async () => {
+        const pick = await chooseOutside(name, entries);
+        if (pick) onPick(pick);
+      });
+    }
+    return m;
+  }
+
+  /** vault 外で見つかったファイルのリンク・カードに差し替える。entries は更新日時の新しい順（先頭を使う） */
+  function applyOutside(a, entries) {
+    const name = a.dataset.target;
+    const chosen = entries[0];
+    const kind = fileKind(chosen.name);
+    const embed = a.dataset.wiki === 'embed';
+    if (embed && kind === 'pdf') {
+      const wrap = document.createElement('div');
+      wrap.className = 'outside-embed';
+      const marker = outsideMarker(name, entries, (pick) => {
+        const old = wrap.querySelector('.pdf-card');
+        if (old) old.replaceWith(pdfCard(pick));
+      });
+      wrap.append(pdfCard(chosen), marker);
+      a.replaceWith(wrap);
+      return;
+    }
+    a.classList.remove('checking', 'unresolved');
+    a.dataset.state = entries.length > 1 ? 'file-multi' : 'file';
+    a.href = viewUrl(chosen);
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    a.textContent = `${kind === 'pdf' ? '📄' : '📎'} ${a.dataset.label}`;
+    outside.folderName(folderOf(chosen)).then((f) => {
+      a.title = folderTitle(f);
+    });
+    if (entries.length > 1) outsideEntries.set(a, entries);
+    a.after(outsideMarker(name, entries, (pick) => openInNewTab(viewUrl(pick))));
+  }
+
+  /** 問い合わせて、確認中のリンクを結果で差し替える。失敗・見つからなければ未解決表示のまま（トーストは出さない） */
+  async function finishOutsideLinks(items, seq) {
+    let map = new Map();
+    try {
+      map = await outside.lookup(items.map((i) => i.name));
+    } catch {
+      /* 未解決表示のまま */
+    }
+    if (seq !== renderSeq) return;
+    for (const { a, name } of items) {
+      if (!a.isConnected) continue;
+      const list = map.get(name.normalize('NFC'));
+      if (list && list.length) applyOutside(a, list);
+      else applyResolved(a, null);
+    }
+  }
+
+  async function finishOutsideImages(items, seq) {
+    let map = new Map();
+    try {
+      map = await outside.lookup(items.map((i) => i.name));
+    } catch {
+      /* 見つからない表示のまま */
+    }
+    if (seq !== renderSeq) return;
+    await Promise.all(
+      items.map(async ({ node, ref, name, width }) => {
+        if (!node.isConnected) return;
+        const list = map.get(name.normalize('NFC'));
+        if (!list || !list.length) {
+          node.replaceWith(missing(ref));
+          return;
+        }
+        try {
+          const chosen = list[0];
+          const url = await blobUrlFor(`id:${chosen.id}`, chosen.id);
+          if (seq !== renderSeq || !node.isConnected) return;
+          const img = embedImg(ref, width);
+          img.src = url;
+          const marker = outsideMarker(ref, list, async (pick) => {
+            try {
+              img.src = await blobUrlFor(`id:${pick.id}`, pick.id);
+            } catch (e) {
+              toast(`画像を読み込めませんでした: ${e.message}`, { error: true });
+            }
+          });
+          node.replaceWith(img, marker);
+        } catch {
+          if (seq === renderSeq && node.isConnected) node.replaceWith(missing(ref));
+        }
+      }),
+    );
+  }
+
   async function resolveWiki(root, seq) {
     const links = [...root.querySelectorAll('a.wikilink[data-wiki]')];
     if (!links.length) return;
@@ -236,9 +379,20 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     if (seq !== renderSeq || !ready) return; // 索引が使えなければ、押したときに旧方式で探す
     const index = vault.get();
     if (!index) return;
+    const unresolved = [];
     for (const a of links) {
-      if (a.isConnected) applyResolved(a, resolveLink(index, a.dataset.target, ctx.notePath));
+      if (!a.isConnected) continue;
+      const entry = resolveLink(index, a.dataset.target, ctx.notePath);
+      const name = !entry && outside ? outsideCandidateName(a.dataset.target) : null;
+      if (name) {
+        // .md 以外で見つからなかったもの → マイドライブ全体から探す（§13）。結果が出るまでは「確認中」
+        markChecking(a);
+        unresolved.push({ a, name });
+      } else {
+        applyResolved(a, entry);
+      }
     }
+    if (unresolved.length) await finishOutsideLinks(unresolved, seq);
   }
 
   async function resolveImages(root, seq) {
@@ -252,6 +406,7 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     let index = null;
     if (imgs.some((i) => i.hasAttribute('data-md-embed')) && (await vault.whenReady())) index = vault.get();
     if (seq !== renderSeq) return;
+    const unresolved = []; // vault の外を探すもの（§13）
     await Promise.all(
       imgs.map(async (img) => {
         const isEmbed = img.hasAttribute('data-md-embed');
@@ -259,13 +414,24 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
         try {
           const url = isEmbed ? await resolveEmbedImage(ref, ctx, index) : await resolveRelativeImage(ref, ctx);
           if (seq !== renderSeq) return;
-          if (url) img.src = url;
-          else img.replaceWith(missing(ref));
+          if (url) {
+            img.src = url;
+            return;
+          }
+          const name = isEmbed && outside ? outsideCandidateName(ref) : null;
+          if (name) {
+            const node = checkingImageNode(ref);
+            img.replaceWith(node);
+            unresolved.push({ node, ref, name, width: img.getAttribute('width') });
+          } else {
+            img.replaceWith(missing(ref));
+          }
         } catch {
           if (seq === renderSeq) img.replaceWith(missing(ref));
         }
       }),
     );
+    if (unresolved.length && seq === renderSeq) await finishOutsideImages(unresolved, seq);
   }
 
   function finishTasks(root) {
@@ -400,6 +566,13 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
       const state = wiki.dataset.state;
       if (state === 'file') return; // href（Drive のビューア）を新しいタブで開く。ブラウザに任せる
       e.preventDefault();
+      if (state === 'checking') return; // vault の外を確認中
+      if (state === 'file-multi') {
+        // vault の外に同名が複数ある。選んだものを新しいタブで開く
+        const entries = outsideEntries.get(wiki);
+        if (entries) chooseOutside(wiki.dataset.target, entries).then((pick) => pick && openInNewTab(viewUrl(pick)));
+        return;
+      }
       if (state === 'note') onOpenNote(wikiEntries.get(wiki), { heading: wiki.dataset.heading });
       else if (state === 'missing') toast(`ノートが見つかりません: ${wiki.dataset.target}`, { error: true });
       else openWikilink(wiki.dataset.target, wiki.dataset.heading);

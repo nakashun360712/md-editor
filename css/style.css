@@ -184,6 +184,13 @@ button, input, textarea { font: inherit; color: inherit; touch-action: manipulat
 #preview > :first-child { margin-top: 0; }
 #preview a { color: var(--accent); }
 #preview a.wikilink { text-decoration: none; border-bottom: 1px dashed var(--accent); }
+/* vault の外を確認中のリンク・画像、「（vault 外）」の目印（§13） */
+#preview a.wikilink.checking { color: var(--muted); border-bottom: 1px dotted var(--muted); opacity: 0.6; }
+.img-checking { display: inline-block; padding: 2px 8px; border: 1px dotted var(--border); border-radius: 4px; color: var(--muted); font-size: 14px; opacity: 0.7; }
+.outside-mark { margin-left: 0.25em; font-size: 0.75em; color: var(--muted); opacity: 0.85; white-space: nowrap; }
+button.outside-mark { padding: 0 4px; border: 0; border-bottom: 1px dotted var(--muted); background: none; font: inherit; font-size: 0.75em; cursor: pointer; }
+.outside-embed { margin: 0.8em 0; }
+.outside-embed .pdf-card { margin-bottom: 0.2em; }
 /* 見つからないリンク（Obsidian の未作成リンクと同じ見た目：薄い色＋点線） */
 #preview a.wikilink.unresolved { color: var(--muted); border-bottom: 1px dotted var(--muted); opacity: 0.75; }
 #preview img { max-width: 100%; height: auto; border-radius: 4px; }

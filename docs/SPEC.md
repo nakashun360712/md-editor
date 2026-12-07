@@ -35,7 +35,9 @@ js/daily.js           … デイリーノート（純粋関数 + Drive 接続。
 js/links.js           … Obsidian リンクの解析・解決・補完の並べ替え・添付フォルダの決定（純粋関数。§12）
 js/vault-index.js     … vault 全体の索引と .obsidian/app.json の読み込み（§12.1, §12.5）
 js/link-completion.js … エディタの `[[` 補完ポップアップ（§12.4）
-tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs … `node --test tests/*.test.mjs` で実行
+js/outside.js         … vault の外にあるファイルの検索とセッションキャッシュ（§13）
+js/merge.js           … 行単位の差分・三方向マージ・カーソル位置の移動（純粋関数。§14）
+tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs, tests/merge.test.mjs, tests/outside.test.mjs, tests/drive-api.test.mjs, tests/mock-drive.test.mjs … `node --test tests/*.test.mjs` で実行
 docs/SETUP.md         … Google Cloud と GitHub Pages の設定手順（日本語、ユーザー向け）
 ```
 

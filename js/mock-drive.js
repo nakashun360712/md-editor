@@ -19,7 +19,7 @@ function b64ToBlob(b64, type) {
   return new Blob([bytes], { type });
 }
 
-const nodes = new Map(); // id -> {id,name,mimeType,parents,modifiedTime,version,content,trashed}
+const nodes = new Map(); // id -> {id,name,mimeType,parents,modifiedTime,version,content,trashed,rev,history}
 let seq = 0;
 
 const delay = (ms = 40) => new Promise((r) => setTimeout(r, ms));
@@ -49,7 +49,9 @@ function add({ id, name, mimeType, parent, content = null }) {
     rev: 1, // headRevisionId の元。本文が変わったときだけ進める（rename では進めない）
     content,
     trashed: false,
+    history: new Map(), // rev 番号 -> その版の本文（テキストのみ。readRevisionText 用）
   };
+  if (typeof content === 'string') node.history.set(1, content);
   nodes.set(node.id, node);
   return node;
 }
@@ -65,6 +67,13 @@ function bump(n, content = false) {
   n.version += 1;
   if (content) n.rev += 1;
   n.modifiedTime = now();
+}
+
+/** 本文を書き換える（外部変更・保存の共通処理）。headRevisionId を進め、版の履歴に残す */
+function setContent(n, text) {
+  n.content = text;
+  bump(n, true);
+  n.history.set(n.rev, text);
 }
 
 function folder(id, name, parent) {
@@ -291,6 +300,67 @@ const today = tp.file.title;
 `);
 }
 
+// ---- vault の外にあるファイルへのリンクのデモデータ（§13。すべて架空の内容。「デモ」フォルダの外＝マイドライブ直下に置く） ----
+{
+  folder('demo-outside', '資料', 'root');
+  folder('demo-outside-old', 'アーカイブ', 'demo-outside');
+  add({ id: 'demo-outside-pdf', name: '外部資料.pdf', mimeType: 'application/pdf', parent: 'demo-outside', content: minimalPdf() });
+  add({ id: 'demo-outside-img', name: '外部図.png', mimeType: 'image/png', parent: 'demo-outside', content: b64ToBlob(DEMO_PNG_B64, 'image/png') });
+  // 同名の PDF が2か所（更新日時が新しいのは「資料」直下のほう）
+  add({ id: 'demo-dup-new', name: '同名資料.pdf', mimeType: 'application/pdf', parent: 'demo-outside', content: minimalPdf() });
+  add({ id: 'demo-dup-old', name: '同名資料.pdf', mimeType: 'application/pdf', parent: 'demo-outside-old', content: minimalPdf() });
+  nodes.get('demo-dup-old').modifiedTime = '2025-01-10T09:00:00.000Z';
+  nodes.get('demo-dup-new').modifiedTime = '2026-06-20T09:00:00.000Z';
+  note('demo-outside-demo', 'vault外リンクのデモ.md', 'demo-root', `# vault の外のファイルへのリンク
+
+このノートのリンク先は、ルートフォルダ（デモ）の**外**（マイドライブの「資料」フォルダ）にあります。
+
+## 1つだけ見つかるもの
+
+- リンク: [[外部資料.pdf]]
+- 画像の埋め込み: ![[外部図.png|160]]
+
+![[外部資料.pdf]]
+
+## 同名のファイルが複数あるもの
+
+- [[同名資料.pdf]]（押すと、どれを開くか選べます）
+
+## どこにもないもの
+
+- [[存在しない資料.pdf]]
+`);
+}
+
+// ---- 自動マージのデモ（§14.4。すべて架空の内容） ----
+note('demo-merge-demo', '自動マージのデモ.md', 'demo-root', `# 自動マージのデモ
+
+別の場所の変更が重ならなければ、保存時に自動でまとめられます。
+
+## 試し方（ブラウザのコンソール）
+
+1. 「メモ」の最後に何か入力する（保存はまだしなくてよい）。
+2. コンソールで \`window.__mockDrive.touchCalendar('demo-merge-demo')\` を実行する（予定の区間だけが外部で書き換わる）。
+3. 1.5 秒後の自動保存で、両方の変更がまとまります。
+4. 同じ行を別々に編集した場合は、従来どおり競合のダイアログが出ます:
+   \`window.__mockDrive.editExternally('demo-merge-demo', (t) => t.replace('- 買い物', '- 買い物（外部）'))\`
+
+## 予定
+
+<!-- calendar-auto:start -->
+- 09:00 朝会
+<!-- calendar-auto:end -->
+
+## タスク
+
+- [ ] 買い物
+- [ ] メール返信
+
+## メモ
+
+- 
+`);
+
 // ---- インターフェース ----
 export async function getRootFolder() {
   await delay();
@@ -315,6 +385,15 @@ export async function readText(id) {
   return typeof n.content === 'string' ? n.content : '';
 }
 
+/** 過去の版の本文。履歴に無ければ 404（本物の Drive でも古い版は消えることがある） */
+export async function readRevisionText(id, revId) {
+  await delay();
+  const n = get(id, { allowTrashed: true });
+  const num = Number(String(revId).replace(/^rev-/, ''));
+  if (!n.history.has(num)) throw new DriveError(404, '版が見つかりません');
+  return n.history.get(num);
+}
+
 export async function readBlob(id) {
   await delay();
   const n = get(id);
@@ -325,8 +404,7 @@ export async function updateText(id, text, { keepalive = false } = {}) {
   void keepalive;
   await delay();
   const n = get(id, { allowTrashed: true }); // 本物の Drive もゴミ箱のファイルへ書けてしまうので、モックも同じにする
-  n.content = text;
-  bump(n, true);
+  setContent(n, text);
   return meta(n);
 }
 
@@ -379,6 +457,19 @@ export async function findByName(name) {
   return [...nodes.values()].filter((n) => !n.trashed && n.name === name && n.mimeType !== FOLDER_MIME).map(meta);
 }
 
+/** 名前の完全一致で、ドライブ全体（vault の外も）からまとめて探す。NFC 正規化で比較。見つからない名前は空配列 */
+export async function findManyByName(names) {
+  await delay();
+  const keys = [...new Set(names.map((n) => String(n).normalize('NFC')))];
+  const result = new Map(keys.map((k) => [k, []]));
+  for (const n of nodes.values()) {
+    if (n.trashed || n.mimeType === FOLDER_MIME) continue;
+    const list = result.get(n.name.normalize('NFC'));
+    if (list) list.push(meta(n));
+  }
+  return result;
+}
+
 export async function search(text) {
   await delay();
   const q = text.toLowerCase();
@@ -408,9 +499,27 @@ if (typeof window !== 'undefined') {
     /** ファイルを外部で書き換えた状態にする（version と headRevisionId が進み、末尾に1行追記される） */
     touch(fileId) {
       const n = get(fileId);
-      if (typeof n.content === 'string') n.content += `\n\n(外部で変更されました ${new Date().toLocaleTimeString('ja-JP')})\n`;
-      bump(n, true);
+      if (typeof n.content === 'string') setContent(n, `${n.content}\n\n(外部で変更されました ${new Date().toLocaleTimeString('ja-JP')})\n`);
+      else bump(n, true);
       return meta(n);
+    },
+    /** 任意の外部変更を模擬する。fn(今の本文) が返した文字列が新しい本文になる（版の履歴にも残る） */
+    editExternally(fileId, fn) {
+      const n = get(fileId);
+      if (typeof n.content !== 'string') throw new Error('テキストのファイルではありません');
+      const next = fn(n.content);
+      if (typeof next !== 'string') throw new Error('fn は新しい本文（文字列）を返してください');
+      setContent(n, next);
+      return meta(n);
+    },
+    /** 「自動取得」の区間（calendar-auto:start 〜 end）の中身を書き換える（Mac の自動処理の模擬） */
+    touchCalendar(fileId, lines = [`- ${new Date().toLocaleTimeString('ja-JP')} 外部で更新された予定`]) {
+      return this.editExternally(fileId, (text) =>
+        text.replace(
+          /(<!-- calendar-auto:start -->\n)[\s\S]*?(\n?<!-- calendar-auto:end -->)/,
+          (_, a, b) => `${a}${lines.join('\n')}${b.startsWith('\n') ? b : `\n${b}`}`,
+        ),
+      );
     },
     /** ファイルを外部でゴミ箱へ入れた状態にする（getMetadata は trashed: true を返す） */
     trashExternally(fileId) {

@@ -85,6 +85,64 @@ folder('demo-hidden', '.obsidian', 'demo-root');
 add({ id: 'demo-img-sample', name: 'sample.png', mimeType: 'image/png', parent: 'demo-att', content: b64ToBlob(DEMO_PNG_B64, 'image/png') });
 add({ id: 'demo-img-local', name: 'local.png', mimeType: 'image/png', parent: 'demo-research-att', content: b64ToBlob(DEMO_PNG_B64, 'image/png') });
 
+// ---- Obsidian リンク形式のデモデータ（§12.7。すべて架空の内容） ----
+/** 最小の有効な PDF（空白1ページ） */
+function minimalPdf() {
+  const objs = [
+    '<</Type/Catalog/Pages 2 0 R>>',
+    '<</Type/Pages/Kids[3 0 R]/Count 1>>',
+    '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>',
+  ];
+  let out = '%PDF-1.1\n';
+  const offsets = [];
+  objs.forEach((o, i) => {
+    offsets.push(out.length);
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+  for (const o of offsets) out += `${String(o).padStart(10, '0')} 00000 n \n`;
+  out += `trailer\n<</Size ${objs.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`;
+  return new Blob([out], { type: 'application/pdf' });
+}
+add({ id: 'demo-app-json', name: 'app.json', mimeType: 'application/json', parent: 'demo-hidden', content: JSON.stringify({ attachmentFolderPath: '/attachments' }, null, 2) });
+add({ id: 'demo-pdf-sample', name: 'サンプル資料.pdf', mimeType: 'application/pdf', parent: 'demo-att', content: minimalPdf() });
+note('demo-common-research', '共通メモ.md', 'demo-research', `# 共通メモ（研究フォルダ）
+
+同じ名前のノートが日記フォルダにもあります。
+
+## 手順
+
+ここは「研究」フォルダのほうの共通メモです。
+`);
+note('demo-common-daily', '共通メモ.md', 'demo-daily', `# 共通メモ（日記フォルダ）
+
+同じ名前のノートが研究フォルダにもあります。
+`);
+note('demo-link-demo', 'リンクのデモ.md', 'demo-root', `# Obsidian リンクのデモ
+
+## ノートへのリンク
+
+- 名前だけ: [[研究メモ]]
+- パス付き＋表示名: [[研究/研究メモ|表示名つきのリンク]]
+- 見出し付き: [[共通メモ#手順]]（同名が2つあるので、このノートと同じフォルダ → パスが短いほう、の順で選ばれます）
+- フォルダ指定で選ぶ: [[日記/共通メモ]] と [[研究/共通メモ]]
+- 存在しないリンク: [[まだ無いノート]]
+
+## ファイル
+
+- PDF へのリンク: [[サンプル資料.pdf]]
+- 画像の埋め込み: ![[sample.png|120]]
+
+![[サンプル資料.pdf]]
+
+## ノートの埋め込み
+
+![[研究メモ]]
+
+\`[[コードの中は変換しない]]\`
+`);
+
 note('demo-welcome', 'はじめに.md', 'demo-root', `# md-editor デモ
 
 これは **デモモード** です。Google にログインせずに、すべての機能を試せます（内容はリロードで消えます）。
@@ -333,6 +391,15 @@ export async function search(text) {
     )
     .slice(0, 50)
     .map(meta);
+}
+
+/** デモでは Drive のビューアは開けないので about:blank にする */
+export function fileViewUrl(id) {
+  return `about:blank#${encodeURIComponent(id)}`;
+}
+
+export function filePreviewUrl(id) {
+  return `about:blank#${encodeURIComponent(id)}`;
 }
 
 // ---- デモ用フック: コンソールから window.__mockDrive.touch(fileId) で外部変更を模擬 ----

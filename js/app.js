@@ -5,6 +5,9 @@ import { createMetaCache, createTree } from './tree.js';
 import { createEditor } from './editor.js';
 import { createPreview } from './preview.js';
 import { createImageInserter } from './images.js';
+import { createVaultIndex, readVaultAppConfig } from './vault-index.js';
+import { createLinkCompletion } from './link-completion.js';
+import { attachmentPlan, findHeadingLine } from './links.js';
 import { toggleTaskOnLine } from './md-utils.js';
 import { promptText, choiceDialog, pickFolderDialog, formDialog, toast } from './ui.js';
 import { DAILY_DEFAULTS, resolveDailySettings, readVaultDailyConfig, ensureDailyNote } from './daily.js';
@@ -99,6 +102,7 @@ async function startMain(drive) {
   $('demo-badge').hidden = !demo;
 
   const meta = createMetaCache(drive);
+  const vault = createVaultIndex({ drive }); // §12.1 vault 全体の索引（[[リンク]] の解決と補完に使う）
   let root = null;
   let mode = 'edit';
   let previewTimer = null;
@@ -108,7 +112,8 @@ async function startMain(drive) {
     const d = editor.getDoc();
     if (!d || !root) throw new Error('ノートが開かれていません');
     const chain = await meta.chain(d.parentId, root.id);
-    return { rootId: root.id, folderId: d.parentId, names: chain ? chain.map((c) => c.name) : [] };
+    const names = chain ? chain.map((c) => c.name) : [];
+    return { rootId: root.id, folderId: d.parentId, names, notePath: [...names, d.name].join('/') };
   };
 
   function renderNow() {
@@ -125,6 +130,7 @@ async function startMain(drive) {
     el: el.preview,
     drive,
     meta,
+    vault,
     getContext: previewContext,
     onToggleTask(lineIndex, renderedSource) {
       // プレビューを描画したあとに本文が変わっていたら、行番号がずれるので反映しない
@@ -136,11 +142,12 @@ async function startMain(drive) {
       editor.applyText(toggleTaskOnLine(renderedSource, lineIndex));
       renderNow();
     },
-    onOpenNote: (entry) => openFile(entry),
+    onOpenNote: (entry, opts) => openFile(entry, opts),
   });
 
   // ---- エディタ ----
   let images = null;
+  let completion = null;
   const editor = createEditor({
     textarea: el.textarea,
     statusEl: el.status,
@@ -151,6 +158,7 @@ async function startMain(drive) {
     onChange: scheduleRender,
     onFolderChanged: (folderId) => tree.refreshFolder(folderId),
     getImages: () => images,
+    getCompletion: () => completion,
     getRootId: () => root.id,
     onDocSwitched: () => afterOpen(),
     onDocClosed: () => {
@@ -159,6 +167,14 @@ async function startMain(drive) {
       el.preview.replaceChildren();
     },
   });
+  completion = createLinkCompletion({ textarea: el.textarea, vault, replaceRange: editor.api.replaceRange });
+
+  // .obsidian/app.json（§12.5）。デイリーノートの設定と同じく最初の利用時に1回読み、キャッシュする（ルート変更・更新で捨てる）
+  let vaultApp; // undefined: 未読み込み / null: app.json なし
+  async function loadVaultApp() {
+    if (vaultApp === undefined) vaultApp = await readVaultAppConfig(drive, root.id);
+    return vaultApp;
+  }
   images = createImageInserter({
     drive,
     api: editor.api,
@@ -166,6 +182,13 @@ async function startMain(drive) {
       const d = editor.getDoc();
       return d ? { docId: d.id, parentId: d.parentId } : null;
     },
+    async getPlan(target) {
+      const chain = await meta.chain(target.parentId, root.id);
+      const noteFolderSegs = chain ? chain.map((c) => c.name) : [];
+      return { rootId: root.id, noteFolderSegs, plan: attachmentPlan(await loadVaultApp(), noteFolderSegs) };
+    },
+    findFolderId: (segs) => vault.findFolderId(segs),
+    onUploaded: (file) => vault.add(file),
   });
   auth.setBeforeSignIn(() => editor.saveDraftNow());
 
@@ -178,6 +201,15 @@ async function startMain(drive) {
     drive,
     meta,
     onOpen: (entry) => openFile(entry),
+    onVaultChange(change) {
+      if (change.type === 'add') vault.add(change.file);
+      else if (change.type === 'rename') vault.rename(change.id, change.name);
+      else if (change.type === 'remove') vault.remove(change.id);
+      else if (change.type === 'reload') {
+        vaultApp = undefined;
+        vault.rebuild();
+      }
+    },
     onRenamed(entry) {
       const d = editor.getDoc();
       if (d && entry.id === d.id) {
@@ -208,8 +240,16 @@ async function startMain(drive) {
     renderNow();
   }
 
+  /** `[[ノート#見出し]]` で開いたあと、見出しまでスクロール / カーソル移動する（無ければノートの先頭のまま） */
+  function jumpToHeading(heading) {
+    const line = findHeadingLine(editor.getText(), heading);
+    if (line < 0) return;
+    if (mode !== 'preview') editor.api.gotoLine(line);
+    if (mode !== 'edit') preview.scrollToHeading(heading);
+  }
+
   let openingId = null;
-  async function openFile(entry) {
+  async function openFile(entry, opts = {}) {
     if (openingId === entry.id) return; // 同じノートを読み込み中のタップは無視
     openingId = entry.id;
     if (!isWide()) setSidebar(false);
@@ -217,6 +257,7 @@ async function startMain(drive) {
       const opened = await editor.open(entry);
       if (!opened) return; // 取り消された・保留・より新しい open に置き換えられた
       afterOpen();
+      if (opts && opts.heading) jumpToHeading(opts.heading);
     } catch (e) {
       toast(`ノートを開けませんでした: ${e.message}`, { error: true });
     } finally {
@@ -252,6 +293,7 @@ async function startMain(drive) {
     try {
       await drive.rename(d.id, name);
       meta.invalidate(d.id);
+      vault.rename(d.id, name);
       editor.setName(name);
       showDocName(name);
       tree.refreshFolder(d.parentId);
@@ -343,6 +385,10 @@ async function startMain(drive) {
       const settings = resolveDailySettings(await loadVaultDaily(), dailyOverride());
       const r = await ensureDailyNote({ drive, rootId: root.id, settings });
       meta.put(r.entry);
+      if (r.created) {
+        vault.add(r.entry);
+        if (r.refresh.length > 1) vault.rebuild(); // フォルダも作られたとき
+      }
       for (const id of r.refresh) await tree.refreshFolder(id);
       if (r.templateMissing) toast(`テンプレートが見つかりません: ${r.templateMissing}`, { error: true });
       else if (r.unsupported) toast('テンプレートの一部に対応していない書式がありました');
@@ -392,11 +438,19 @@ async function startMain(drive) {
   async function setRoot(picked, { keepNote = false } = {}) {
     root = picked;
     vaultDaily = null;
+    vaultApp = undefined;
+    vault.start(picked.id);
     if (!demo) storage.set('rootFolder', picked);
     meta.clear();
     if (!keepNote) await closeDoc();
     await tree.setRoot(picked);
   }
+
+  // ---- 索引の更新（§12.1）：最後に作ってから10分以上経ってフォーカスが戻ったら裏で作り直す ----
+  window.addEventListener('focus', () => vault.refreshIfStale());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') vault.refreshIfStale();
+  });
 
   // ---- 起動処理: ルートフォルダ ----
   async function chooseRoot() {

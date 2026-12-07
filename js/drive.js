@@ -189,3 +189,13 @@ export async function getRootFolder() {
   const res = await request(`${API}/files/root?fields=${META_FIELDS}`);
   return res.json();
 }
+
+/** Drive のビューア URL（PDF などノート以外のファイルを新しいタブで開く用） */
+export function fileViewUrl(id) {
+  return `https://drive.google.com/file/d/${encodeURIComponent(id)}/view`;
+}
+
+/** iframe 埋め込み用のプレビュー URL */
+export function filePreviewUrl(id) {
+  return `https://drive.google.com/file/d/${encodeURIComponent(id)}/preview`;
+}

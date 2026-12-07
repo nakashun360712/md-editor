@@ -77,8 +77,13 @@ function h(tag, className, text) {
  * @param {(entry) => void} o.onOpen ノートを開く
  * @param {(entry) => void} o.onRenamed
  * @param {(entry) => void} o.onDeleted
+ * @param {(change: {type: 'add', file: object} | {type: 'rename', id: string, name: string} | {type: 'remove', id: string} | {type: 'reload'}) => void} [o.onVaultChange]
+ *   ツリーの操作で作成・名前変更・削除・再読み込みがあった（vault の索引の更新用）
  */
-export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, onOpen, onRenamed, onDeleted }) {
+export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, onOpen, onRenamed, onDeleted, onVaultChange }) {
+  const vaultChanged = (change) => {
+    if (onVaultChange) onVaultChange(change);
+  };
   let root = null;
   const children = new Map(); // folderId -> entries[]
   const expanded = new Set();
@@ -205,6 +210,7 @@ export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, 
     try {
       const updated = await drive.rename(entry.id, newName);
       meta.invalidate(entry.id);
+      vaultChanged({ type: 'rename', id: entry.id, name: newName });
       await loadFolder(parentId, true);
       render();
       onRenamed({ ...entry, ...updated, name: newName });
@@ -227,6 +233,7 @@ export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, 
       children.delete(entry.id);
       expanded.delete(entry.id);
       meta.invalidate(entry.id);
+      vaultChanged({ type: 'remove', id: entry.id });
       if (targetFolderId === entry.id) targetFolderId = root.id;
       await loadFolder(parentId, true);
       render();
@@ -256,6 +263,7 @@ export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, 
     try {
       const created = await drive.createText(parentId, withMd(input), '');
       meta.put(created);
+      vaultChanged({ type: 'add', file: created });
       await reveal(parentId);
       onOpen(created);
     } catch (e) {
@@ -276,6 +284,7 @@ export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, 
     try {
       const created = await drive.createFolder(parentId, input);
       meta.put(created);
+      vaultChanged({ type: 'add', file: created });
       expanded.add(created.id);
       children.set(created.id, []);
       targetFolderId = created.id;
@@ -296,6 +305,7 @@ export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, 
   async function reload() {
     if (!root) return;
     meta.clear();
+    vaultChanged({ type: 'reload' });
     const ids = [root.id, ...expanded];
     children.clear();
     treeEl.classList.add('busy');

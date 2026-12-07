@@ -29,12 +29,13 @@ const STATUS_LABEL = {
  * @param {() => void} o.onChange 本文が変わった（プレビュー更新用）
  * @param {(folderId: string) => void} o.onFolderChanged 競合ファイル作成などでフォルダ内容が変わった
  * @param {() => object} o.getImages 画像挿入オブジェクト（遅延取得）
+ * @param {() => ({handleKey: (e: KeyboardEvent) => boolean} | null)} [o.getCompletion] `[[` 補完（遅延取得）。keydown を最初に渡す
  * @param {() => string} o.getRootId ルートフォルダ ID（ゴミ箱のノートを別ファイルに保存するときの退避先）
  * @param {() => void} o.onDocSwitched エディタの内部で別ファイルへ切り替えた（ゴミ箱のノートの保存先など）
  * @param {() => void} o.onDocClosed エディタの内部でノートを閉じた
  */
 export function createEditor({
-  textarea, statusEl, toolbarEl, fileInput, drive, onToggleMode, onChange, onFolderChanged, getImages,
+  textarea, statusEl, toolbarEl, fileInput, drive, onToggleMode, onChange, onFolderChanged, getImages, getCompletion,
   getRootId, onDocSwitched, onDocClosed,
 }) {
   /** @type {null | {id, name, parentId, baseRev, savedText, dirty, conflict, trashed, remoteRev, trashedPrompt}} */
@@ -728,6 +729,8 @@ export function createEditor({
 
   textarea.addEventListener('keydown', (e) => {
     if (!doc) return;
+    const completion = getCompletion && getCompletion();
+    if (completion && completion.handleKey(e)) return; // 補完候補の操作（IME 変換中は処理しない）
     const mod = e.metaKey || e.ctrlKey;
     if (mod && !e.shiftKey && !e.altKey) {
       const k = e.key.toLowerCase();
@@ -843,6 +846,22 @@ export function createEditor({
       const shift = (p) => (p >= idx + from.length ? p + delta : p > idx ? idx + to.length : p);
       edit(idx, idx + from.length, to, shift(s), shift(e));
       return true;
+    },
+    /** [start,end) を text に置き換え、カーソルを caret に置く（補完の挿入用） */
+    replaceRange(start, end, text, caret) {
+      edit(start, end, text, caret);
+    },
+    /** 行（0 始まり）にカーソルを移し、その付近までスクロールする（見出しリンク用） */
+    gotoLine(lineIndex) {
+      const lines = textarea.value.split('\n');
+      if (lineIndex < 0 || lineIndex >= lines.length) return;
+      let pos = 0;
+      for (let i = 0; i < lineIndex; i++) pos += lines[i].length + 1;
+      textarea.setSelectionRange(pos, pos);
+      if (textarea.clientHeight) {
+        const ratio = textarea.value.length ? pos / textarea.value.length : 0;
+        textarea.scrollTop = Math.max(0, ratio * textarea.scrollHeight - textarea.clientHeight / 3);
+      }
     },
     /** 画像アップロードの Promise を登録する。ノートを切り替える前に完了を待つ */
     trackUpload,

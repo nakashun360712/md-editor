@@ -1,5 +1,6 @@
 // 画像の貼り付け / 選択 / ドロップ → 縮小 → attachments へアップロード → Markdown 挿入。
 import { pastedImageName } from './md-utils.js';
+import { buildImageLink } from './links.js';
 import { toast } from './ui.js';
 
 const MAX_DIM = 2000;
@@ -69,15 +70,31 @@ export async function prepareImage(file) {
  * @param {object} o.drive
  * @param {() => ({docId: string, parentId: string} | null)} o.getTarget 現在のノートの情報
  * @param {object} o.api エディタ操作 {insertAtCursor(text), replaceFirst(from, to) -> bool, trackUpload(docId, promise)}
+ * @param {(target) => Promise<{rootId: string, noteFolderSegs: string[], plan: {folderSegs: string[], markdown: boolean}}>} o.getPlan
+ *   保存先フォルダ（ルートからのパス）と挿入形式。`.obsidian/app.json` に従う（§12.5）
+ * @param {(segs: string[]) => (string | null)} [o.findFolderId] 索引からフォルダ ID を引く（任意）
+ * @param {(file) => void} [o.onUploaded] 作成したフォルダ・アップロードしたファイルの通知（索引の更新用）
  */
-export function createImageInserter({ drive, getTarget, api }) {
-  const reserved = new Map(); // attachments フォルダ ID -> Set(予約済みの名前)
+export function createImageInserter({ drive, getTarget, api, getPlan, findFolderId, onUploaded }) {
+  const reserved = new Map(); // 保存先フォルダ ID -> Set(予約済みの名前)
 
-  async function ensureAttachments(parentId) {
-    const found = await drive.findChild(parentId, 'attachments', { folder: true });
-    if (found) return found.id;
-    const created = await drive.createFolder(parentId, 'attachments');
-    return created.id;
+  /** ルートから folderSegs をたどり、無いフォルダは作る。フォルダ ID を返す */
+  async function ensureFolder(rootId, folderSegs) {
+    if (!folderSegs.length) return rootId;
+    const known = findFolderId && findFolderId(folderSegs);
+    if (known) return known;
+    let cur = rootId;
+    for (const seg of folderSegs) {
+      const found = await drive.findChild(cur, seg, { folder: true });
+      if (found) {
+        cur = found.id;
+      } else {
+        const created = await drive.createFolder(cur, seg);
+        if (onUploaded) onUploaded(created);
+        cur = created.id;
+      }
+    }
+    return cur;
   }
 
   async function insertFiles(fileList) {
@@ -99,19 +116,22 @@ export function createImageInserter({ drive, getTarget, api }) {
 
     const work = (async () => {
       let attId = null;
+      let planInfo = null;
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         const placeholder = placeholders[i];
         try {
           const { blob, ext } = await prepareImage(file);
-          if (!attId) attId = await ensureAttachments(target.parentId);
+          if (!planInfo) planInfo = await getPlan(target);
+          if (!attId) attId = await ensureFolder(planInfo.rootId, planInfo.plan.folderSegs);
           const existing = new Set((await drive.listChildren(attId)).map((c) => c.name));
           const used = reserved.get(attId) || new Set();
           reserved.set(attId, used);
           const name = pastedImageName(new Date(), ext, new Set([...existing, ...used]));
           used.add(name);
-          await drive.uploadBlob(attId, name, blob);
-          if (!swap(placeholder, `![](attachments/${encodeURIComponent(name)})`)) {
+          const uploaded = await drive.uploadBlob(attId, name, blob);
+          if (onUploaded) onUploaded(uploaded);
+          if (!swap(placeholder, buildImageLink(planInfo.plan, name, planInfo.noteFolderSegs))) {
             toast(`画像を保存しました（ノートに挿入できませんでした）: ${name}`, { error: true });
           }
         } catch (e) {

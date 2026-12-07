@@ -184,6 +184,8 @@ button, input, textarea { font: inherit; color: inherit; touch-action: manipulat
 #preview > :first-child { margin-top: 0; }
 #preview a { color: var(--accent); }
 #preview a.wikilink { text-decoration: none; border-bottom: 1px dashed var(--accent); }
+/* 見つからないリンク（Obsidian の未作成リンクと同じ見た目：薄い色＋点線） */
+#preview a.wikilink.unresolved { color: var(--muted); border-bottom: 1px dotted var(--muted); opacity: 0.75; }
 #preview img { max-width: 100%; height: auto; border-radius: 4px; }
 #preview code { background: var(--code-bg); padding: 0.1em 0.35em; border-radius: 4px; font-size: 0.9em; }
 #preview pre { background: var(--code-bg); padding: 12px; border-radius: 8px; overflow: auto; }
@@ -230,3 +232,21 @@ button, input, textarea { font: inherit; color: inherit; touch-action: manipulat
 /* ---- デイリーノート ---- */
 #btn-today { gap: 4px; }
 @media (max-width: 767.98px) { #btn-today .today-label { display: none; } }
+
+/* ---- Obsidian リンク（§12） ---- */
+.pdf-card { margin: 0.8em 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-alt); overflow: hidden; }
+.pdf-card-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; }
+.pdf-card-title { flex: 1 1 160px; min-width: 0; word-break: break-all; }
+.pdf-card .btn { text-decoration: none; color: var(--fg); }
+.pdf-card-body iframe { display: block; width: 100%; height: 70vh; border: 0; border-top: 1px solid var(--border); background: var(--bg); }
+
+#link-popup {
+  position: fixed; z-index: 250; overflow-y: auto; overscroll-behavior: contain;
+  background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28); -webkit-overflow-scrolling: touch;
+}
+#link-popup .lp-item { display: flex; align-items: baseline; gap: 8px; min-height: 40px; padding: 8px 12px; cursor: pointer; }
+#link-popup .lp-item.selected { background: var(--hover); }
+#link-popup .lp-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#link-popup .lp-dir { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 12px; text-align: right; }
+#link-popup .lp-note { padding: 10px 12px; color: var(--muted); font-size: 14px; }

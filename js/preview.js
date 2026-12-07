@@ -1,7 +1,8 @@
 // プレビュー描画: marked → DOMPurify。チェックボックス操作・画像表示・[[リンク]]。
 import { marked } from 'https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.esm.js';
 import DOMPurify from 'https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.es.mjs';
-import { resolveRelativePath, parseObsidianEmbed, collectTaskTexts, findTaskLines } from './md-utils.js';
+import { resolveRelativePath, collectTaskTexts, findTaskLines } from './md-utils.js';
+import { parseLink, linkLabel, resolveLink, fileKind, headingMatches } from './links.js';
 import { toast } from './ui.js';
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic)$/i;
@@ -29,19 +30,21 @@ const TASK_DISABLED_NOTICE = 'このノートではプレビューのチェッ�
  * @param {object} o
  * @param {HTMLElement} o.el 描画先
  * @param {object} o.drive
- * @param {() => Promise<{rootId: string, folderId: string, names: string[]}>} o.getContext
- *   現在のノートのフォルダ情報（names はルートからそのフォルダまでのフォルダ名）
+ * @param {() => Promise<{rootId: string, folderId: string, names: string[], notePath: string}>} o.getContext
+ *   現在のノートのフォルダ情報（names はルートからそのフォルダまでのフォルダ名、notePath はルートからのノートのパス）
  * @param {(lineIndex: number, renderedSource: string) => void} o.onToggleTask タスクが押された（ソースの行番号と、描画に使ったソース）
- * @param {(entry) => void} o.onOpenNote [[リンク]] で見つかったノート
+ * @param {(entry, opts?: {heading?: string}) => void} o.onOpenNote [[リンク]] で見つかったノート（heading は `#見出し` 付きのとき）
  * @param {object} o.meta createMetaCache の戻り値
+ * @param {object} o.vault createVaultIndex の戻り値（[[リンク]] の解決に使う）
  */
-export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote, meta }) {
+export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote, meta, vault }) {
   const urlCache = new Map(); // キー -> Promise<objectURL>
   let renderSeq = 0;
   let taskLines = []; // data-md-task の番号 -> ソースの行番号
   let taskSource = '';
   let tasksEnabled = false;
   let currentNonce = '';
+  const wikiEntries = new WeakMap(); // 解決できた [[リンク]] の <a> -> 索引のエントリ
 
   async function blobUrlFor(key, fileId) {
     if (!urlCache.has(key)) {
@@ -70,8 +73,12 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     return blobUrlFor(key, cur);
   }
 
-  /** Obsidian 形式 ![[name]] → objectURL。ノートのフォルダ → その attachments → ルート → ルートの attachments */
-  async function resolveEmbedImage(name, ctx) {
+  /** Obsidian 形式 ![[name]] → objectURL。vault の索引（§12.2）で探し、無ければ ノートのフォルダ → その attachments → ルート → ルートの attachments */
+  async function resolveEmbedImage(name, ctx, index) {
+    if (index) {
+      const hit = resolveLink(index, name, ctx.notePath);
+      if (hit && fileKind(hit.name) === 'image') return blobUrlFor(`id:${hit.id}`, hit.id);
+    }
     const key = `embed:${ctx.folderId}/${name}`;
     if (urlCache.has(key)) return urlCache.get(key);
     const dirs = [ctx.folderId];
@@ -125,24 +132,112 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
       re.lastIndex = 0;
       while ((m = re.exec(text))) {
         if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
-        const inner = m[2];
-        const embed = m[1] ? parseObsidianEmbed(m[0]) : null;
-        if (embed && IMAGE_EXT_RE.test(embed.name)) {
-          frag.appendChild(embedImg(embed.name, embed.width));
+        const embed = !!m[1];
+        const p = parseLink(m[2]);
+        if (embed && p.target && IMAGE_EXT_RE.test(p.target)) {
+          frag.appendChild(embedImg(p.target, p.width));
         } else {
-          const [targetRaw, alias] = inner.split('|');
-          const target = targetRaw.split('#')[0].trim();
+          // 解決（索引を引く）は描画のあとに非同期で行う。それまでは普通のリンクとして見せる
           const a = document.createElement('a');
           a.href = '#';
           a.className = 'wikilink';
-          a.dataset.note = target;
-          a.textContent = (alias || targetRaw).trim();
+          a.dataset.wiki = embed ? 'embed' : 'link';
+          a.dataset.target = p.target;
+          a.dataset.heading = p.heading;
+          a.dataset.label = linkLabel(p) || m[2].trim();
+          a.textContent = a.dataset.label;
           frag.appendChild(a);
         }
         last = m.index + m[0].length;
       }
       if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
       node.replaceWith(frag);
+    }
+  }
+
+  /** `![[x.pdf]]` のカード：「開く」（Drive のビューア）と「ここに表示」（iframe の開閉。最初は閉じている） */
+  function pdfCard(entry) {
+    const card = document.createElement('div');
+    card.className = 'pdf-card';
+    const head = document.createElement('div');
+    head.className = 'pdf-card-head';
+    const title = document.createElement('span');
+    title.className = 'pdf-card-title';
+    title.textContent = `📄 ${entry.name}`;
+    const open = document.createElement('a');
+    open.className = 'btn small';
+    open.href = drive.fileViewUrl(entry.id);
+    open.target = '_blank';
+    open.rel = 'noopener noreferrer';
+    open.textContent = '開く';
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'btn small';
+    toggle.textContent = 'ここに表示';
+    const body = document.createElement('div');
+    body.className = 'pdf-card-body';
+    body.hidden = true;
+    toggle.addEventListener('click', () => {
+      if (body.hidden) {
+        if (!body.firstChild) {
+          const frame = document.createElement('iframe');
+          frame.src = drive.filePreviewUrl(entry.id);
+          frame.title = entry.name;
+          frame.loading = 'lazy';
+          body.appendChild(frame);
+        }
+        body.hidden = false;
+        toggle.textContent = '閉じる';
+      } else {
+        body.hidden = true;
+        toggle.textContent = 'ここに表示';
+      }
+    });
+    head.append(title, open, toggle);
+    card.append(head, body);
+    return card;
+  }
+
+  /** [[リンク]] / ![[埋め込み]] の索引での解決結果を DOM に反映する */
+  function applyResolved(a, entry) {
+    const embed = a.dataset.wiki === 'embed';
+    const label = a.dataset.label;
+    if (!entry) {
+      a.classList.add('unresolved');
+      a.dataset.state = 'missing';
+      return;
+    }
+    const kind = fileKind(entry.name);
+    if (kind === 'note') {
+      a.dataset.state = 'note';
+      wikiEntries.set(a, entry);
+      if (embed) a.textContent = `↪ ${label}`; // ノートの埋め込みは展開せずリンク表示（§12.3）
+    } else if (embed && kind === 'pdf') {
+      a.replaceWith(pdfCard(entry));
+    } else {
+      a.dataset.state = 'file';
+      a.href = drive.fileViewUrl(entry.id);
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = `${kind === 'pdf' ? '📄' : '📎'} ${label}`;
+    }
+  }
+
+  async function resolveWiki(root, seq) {
+    const links = [...root.querySelectorAll('a.wikilink[data-wiki]')];
+    if (!links.length) return;
+    let ctx;
+    try {
+      ctx = await getContext();
+    } catch {
+      return;
+    }
+    const ready = await vault.whenReady();
+    if (seq !== renderSeq || !ready) return; // 索引が使えなければ、押したときに旧方式で探す
+    const index = vault.get();
+    if (!index) return;
+    for (const a of links) {
+      if (a.isConnected) applyResolved(a, resolveLink(index, a.dataset.target, ctx.notePath));
     }
   }
 
@@ -154,12 +249,15 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
       return;
     }
     const imgs = [...root.querySelectorAll('img[data-md-src], img[data-md-embed]')];
+    let index = null;
+    if (imgs.some((i) => i.hasAttribute('data-md-embed')) && (await vault.whenReady())) index = vault.get();
+    if (seq !== renderSeq) return;
     await Promise.all(
       imgs.map(async (img) => {
         const isEmbed = img.hasAttribute('data-md-embed');
         const ref = isEmbed ? img.dataset.mdEmbed : img.dataset.mdSrc;
         try {
-          const url = isEmbed ? await resolveEmbedImage(ref, ctx) : await resolveRelativeImage(ref, ctx);
+          const url = isEmbed ? await resolveEmbedImage(ref, ctx, index) : await resolveRelativeImage(ref, ctx);
           if (seq !== renderSeq) return;
           if (url) img.src = url;
           else img.replaceWith(missing(ref));
@@ -224,9 +322,11 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     }
     el.scrollTop = scroll;
     resolveImages(el, seq);
+    resolveWiki(el, seq);
   }
 
-  async function openWikilink(name) {
+  /** 索引が使えないときの旧方式（同じフォルダ → ドライブ全体から同名を探してルート配下のもの） */
+  async function openWikilink(name, heading = '') {
     if (!name) return;
     const file = /\.md$/i.test(name) ? name : `${name}.md`;
     try {
@@ -242,7 +342,7 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
           }
         }
       }
-      if (found) onOpenNote(found);
+      if (found) onOpenNote(found, { heading });
       else toast(`ノートが見つかりません: ${name}`, { error: true });
     } catch (e) {
       toast(`ノートを開けませんでした: ${e.message}`, { error: true });
@@ -296,13 +396,17 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
 
   el.addEventListener('click', (e) => {
     const wiki = e.target.closest && e.target.closest('a.wikilink');
-    if (wiki) {
+    if (wiki && el.contains(wiki)) {
+      const state = wiki.dataset.state;
+      if (state === 'file') return; // href（Drive のビューア）を新しいタブで開く。ブラウザに任せる
       e.preventDefault();
-      openWikilink(wiki.dataset.note);
+      if (state === 'note') onOpenNote(wikiEntries.get(wiki), { heading: wiki.dataset.heading });
+      else if (state === 'missing') toast(`ノートが見つかりません: ${wiki.dataset.target}`, { error: true });
+      else openWikilink(wiki.dataset.target, wiki.dataset.heading);
       return;
     }
     const a = e.target.closest && e.target.closest('a[href]');
-    if (!a || !el.contains(a)) return;
+    if (!a || !el.contains(a) || a.closest('.pdf-card')) return;
     const href = a.getAttribute('href') || '';
     if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) return; // ブラウザに任せる
     e.preventDefault();
@@ -326,5 +430,16 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     onToggleTask(taskLines[idx], taskSource);
   });
 
-  return { render };
+  /** 見出しまでスクロールする。見つかれば true */
+  function scrollToHeading(heading) {
+    for (const h of el.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+      if (headingMatches(h.textContent, heading)) {
+        h.scrollIntoView({ block: 'start' });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  return { render, scrollToHeading };
 }

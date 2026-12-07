@@ -211,3 +211,12 @@ button, input, textarea { font: inherit; color: inherit; touch-action: manipulat
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #toast.error { background: var(--danger); }
+
+.preview-notice {
+  font-size: 12px;
+  color: var(--muted, #888);
+  background: rgba(128, 128, 128, 0.12);
+  border-radius: 6px;
+  padding: 4px 8px;
+  margin-bottom: 8px;
+}

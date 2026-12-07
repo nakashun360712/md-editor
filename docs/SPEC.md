@@ -63,21 +63,21 @@ Google の **OAuth 2.0 クライアントサイド（implicit）フローをリ�
 
 | 関数 | 内容 |
 |---|---|
-| `listChildren(folderId)` | `q = '<id>' in parents and trashed = false`、`fields=nextPageToken, files(id,name,mimeType,modifiedTime,version,parents)`、`pageSize=1000`、ページングを全部たどる。フォルダ→名前順（`localeCompare(…, 'ja', {numeric:true})`）で返す |
-| `getMetadata(id)` | `fields=id,name,mimeType,modifiedTime,version,parents` |
+| `listChildren(folderId)` | `q = '<id>' in parents and trashed = false`、`fields=nextPageToken, files(id,name,mimeType,modifiedTime,version,parents,headRevisionId,trashed)`、`pageSize=1000`、ページングを全部たどる。フォルダ→名前順（`localeCompare(…, 'ja', {numeric:true})`）で返す |
+| `getMetadata(id)` | `fields=id,name,mimeType,modifiedTime,version,parents,headRevisionId,trashed` |
 | `readText(id)` | `GET files/{id}?alt=media` → UTF-8 テキスト |
 | `readBlob(id)` | 同上 → Blob（画像表示用） |
-| `updateText(id, text)` | `PATCH https://www.googleapis.com/upload/drive/v3/files/{id}?uploadType=media&fields=id,version,modifiedTime`、`Content-Type: text/markdown; charset=UTF-8`。返り値のメタデータを返す |
+| `updateText(id, text)` | `PATCH https://www.googleapis.com/upload/drive/v3/files/{id}?uploadType=media&fields=id,name,mimeType,modifiedTime,version,parents,headRevisionId,trashed`、`Content-Type: text/markdown; charset=UTF-8`。返り値のメタデータを返す。`{keepalive: true}` を渡すと `fetch` の `keepalive` で送る（ページを閉じる直前の最終保存用。本文 60000 バイト未満のときだけ使う） |
 | `createText(parentId, name, text)` | multipart アップロード（`uploadType=multipart`）、mimeType `text/markdown` |
 | `createFolder(parentId, name)` | mimeType `application/vnd.google-apps.folder` |
 | `uploadBlob(parentId, name, blob)` | multipart アップロード、mimeType は blob.type |
 | `rename(id, newName)` | `PATCH files/{id}` body `{name}` |
 | `trash(id)` | `PATCH files/{id}` body `{trashed:true}`（完全削除はしない） |
 | `findChild(parentId, name, {folder})` | 名前の完全一致で子を1件探す（`name = '…'` のシングルクォートとバックスラッシュはエスケープ）。無ければ null |
-| `search(text)` | `q = fullText contains '…' and trashed = false and name contains '.md'`、最大50件 |
+| `search(text)` | `q = fullText contains '…' and trashed = false`、最大50件。`.md` への絞り込みはクライアント側（`isVisibleEntry`）で行う |
 | `getRootFolder()` | `files/root` のメタデータ（マイドライブ） |
 
-- `version` は Drive のファイルが変更されるたびに増える整数（文字列で返る）。競合検出に使う。
+- `headRevisionId` は本文が変わったときだけ変わる。競合検出に使う（`version` は名前変更などのメタデータ変更でも進むので使わない）。`trashed` はゴミ箱にあるかどうか。
 
 ## 5. 画面構成
 
@@ -123,7 +123,9 @@ Google の **OAuth 2.0 クライアントサイド（implicit）フローをリ�
   - `http(s)://` の画像はそのまま表示。
   - 見つからなければ「画像が見つかりません: パス」と表示。
 - 普通の `[[ノート名]]` は、リンク風の表示にして、押したらその名前の `.md` をルート配下から探して開く（`findChild` で同じフォルダ → `drive.search` 不要、`files.list` で `name = 'ノート名.md'` を検索し、ルート配下のものを開く）。見つからなければトースト。
-- 外部リンクは `target=_blank rel=noopener`。
+- 外部リンクは `target=_blank rel=noopener`。相対パスで `.md` に終わるリンクは（URL デコードして）ノートのフォルダ基準で解決し、アプリ内でそのノートを開く（見つからなければ同名のノートをルート配下から探す）。それ以外の http(s) / mailto 以外のリンクは開かずトーストを出す。
+- プレビューのチェックボックスは、marked のトークン（`marked.lexer`）から task な list_item を集めてソースの行に対応づけた上で、marked が出力したもの（`data-md-task`）だけを操作できる。対応づけられないノートでは全部無効にして注意書きを出す。生 HTML の `<input>` は無効。
+- DOMPurify は `FORBID_ATTR: ['id','name']`、`SANITIZE_NAMED_PROPS: true`（`data-*` は許可）。
 
 ### 5.6 画像の追加（js/images.js）
 - 入口：ツールバーの画像ボタン、textarea への貼り付け（`clipboardData.files`）、ドラッグ＆ドロップ（Mac）。
@@ -135,27 +137,35 @@ Google の **OAuth 2.0 クライアントサイド（implicit）フローをリ�
 ## 6. 保存と競合（重要）
 
 ### 6.1 読み込み
-ノートを開くとき `getMetadata` と `readText` を呼び、`baseVersion = metadata.version` と内容を保持。
+ノートを開くとき `getMetadata` と `readText` を呼び、`baseRev = metadata.headRevisionId` と内容を保持。`metadata.trashed` が true なら §6.5。名前変更は `baseRev` に影響しない（本文が変わらないので `headRevisionId` も変わらない）。
 
 ### 6.2 保存
-1. `getMetadata` で現在の `version` を取得。
-2. `baseVersion` と同じなら `updateText`。返ってきた `version` を新しい `baseVersion` にする。
-3. 違う（Mac の Finder や Claude など別の所で変更された）なら保存を止め、競合モーダルを出す：
+1. `getMetadata` で現在の `headRevisionId` と `trashed` を取得。`trashed` なら保存せず §6.5。
+2. `baseRev` と同じなら `updateText`。返ってきた `headRevisionId` を新しい `baseRev` にする。
+3. 違う（Mac の Finder や Claude など別の所で本文が変更された）なら、**競合モーダルを出す前に Drive の本文を取得**する。ローカルの本文と同じなら、黙って `headRevisionId` を取り込んで保存済みにする（自分の保存の応答が失われた場合など）。違うときだけ保存を止め、競合モーダルを出す：
+   - 「自分の内容を別ファイルとして保存」（先頭・フォーカス。`元の名前 (競合 YYYY-MM-DD HHmm).md` を同じフォルダに作り、Drive の内容を読み込む）
    - 「Drive の内容を読み込む（自分の変更を破棄）」
    - 「自分の内容で上書き」
-   - 「自分の内容を別ファイルとして保存」（`元の名前 (競合 YYYY-MM-DD HHmm).md` を同じフォルダに作る）
+   - 「あとで決める」
    競合を解決するまで自動保存は止める。
+4. 非同期処理（読み込み・競合の解決）の間は `textarea.readOnly = true` にし、終わったら必ず戻す。適用の直前に本文が待つ前から変わっていたら上書きせず競合扱いにする。「自分の内容で上書き」は、送っている間に本文が変わっていたら未保存のまま再保存する。
 
 ### 6.3 開いている間の外部変更
-ウィンドウにフォーカスが戻ったとき（`visibilitychange` → visible / `focus`）、開いているノートの `version` を確認し、未編集で `version` が進んでいれば黙って再読み込み。編集中なら §6.2 の競合扱い（次の保存時に検出される）でよい。
+ウィンドウにフォーカスが戻ったとき（`visibilitychange` → visible / `focus`）、開いているノートの `headRevisionId` を確認し、未編集で進んでいれば黙って再読み込み（`trashed` なら §6.5）。編集中なら §6.2 の競合扱い（次の保存時に検出される）でよい。
 
 ### 6.4 下書き（データを失わないため）
-- 入力のたびに（debounce 300ms）localStorage の `draft:<fileId>` に `{text, baseVersion, savedAt}` を保存。保存に成功したら消す。
+- 入力のたびに（debounce 300ms）localStorage の `draft:<fileId>` に `{text, baseRev, savedAt}` を保存。保存に成功したら消す。
 - ノートを開くとき `draft:<fileId>` があり、内容が Drive と違えば：
-  - Drive の `version` が `draft.baseVersion` と同じ → 下書きを復元して保存（トースト「未保存の変更を復元しました」）。
-  - 違う → 競合モーダル（§6.2 の3択）。
-- 再ログインのリダイレクト前、ページ離脱時にも下書きを保存。
+  - Drive の `headRevisionId` が `draft.baseRev` と同じ → 下書きを復元して保存（トースト「未保存の変更を復元しました」）。
+  - 違う → 専用モーダル「端末に未保存の下書きがあります（YYYY-MM-DD HH:mm）。そのあと Drive 側も変更されています。」。選択肢は「下書きを別ファイルとして保存」（先頭・フォーカス）、「Drive の内容を使う（下書きを破棄）」、「下書きで上書き」。
+- 再ログインのリダイレクト前、ページ離脱時にも下書きを保存。ページ離脱時の最終保存は `keepalive` 付きで送る（本文 60000 バイト未満）。
 - 起動時、最後に開いていたノート（localStorage `lastFileId`）を開き直す。
+
+### 6.5 ゴミ箱のノート
+開くとき（`lastFileId` の復元を含む）・保存するとき・外部変更の確認のとき、`trashed` が true なら自動保存を止め、モーダル「このノートは Drive のゴミ箱にあります」を出す。選択肢は「別ファイルとして保存」（元のフォルダ、無ければルートに新しい .md を作る）と「閉じる」（下書きは localStorage に残す）。ゴミ箱のファイルには書き込まない。
+
+### 6.6 ノートの切り替え
+`open()` は最初に下書きを保存し、画像アップロード中なら完了を待ち（トースト「画像のアップロードを待っています…」）、`flush()` する。`flush()` は `'saved' | 'clean' | 'error' | 'conflict'` を返す。`error` ならモーダル「保存できていない変更があります（下書きは端末に残っています）」（「このまま移動」/「キャンセル」）、`conflict` なら競合モーダルの解決を待ち、「あとで決める」なら切り替えを取りやめる。`open()` は世代カウンタで直列化し、最新の呼び出しだけが結果を反映する。
 
 ## 7. md-utils.js（純粋関数、テストを書く）
 
@@ -163,7 +173,9 @@ Google の **OAuth 2.0 クライアントサイド（implicit）フローをリ�
 
 - `continueList(lineText)` → 次の行に付ける接頭辞、または「リストを終える」ことを表す値、または null
 - `toggleTaskAtLine(lineText)` / `toTaskLine(lineText)`（ツールバーのチェックボックス動作）
-- `toggleNthTask(source, n)` → n 番目（0 始まり）のタスクを反転した新しいソース（フェンスコードブロック ``` / ~~~ 内は除外）
+- `collectTaskTexts(tokens)` → marked のトークンを再帰的にたどった task な list_item の本文（描画順）
+- `findTaskLines(source, taskTexts)` → 各タスクに対応するソースの行番号（フェンス内・リスト外のインデントコード内は除く。対応づけられなければ null で、プレビューのチェックボックスは全部無効）
+- `toggleTaskOnLine(source, lineIndex)` → その行のチェックボックスだけを反転（`>` やインデントを保つ）
 - `indentLine(lineText, delta)`
 - `resolveRelativePath(baseSegments, relPath)` → セグメント配列（`.`、`..`、URL デコード、先頭 `/` はルート基準）
 - `parseObsidianEmbed(text)` → `![[a.png|300]]` を `{name, width}` に
@@ -174,7 +186,7 @@ Google の **OAuth 2.0 クライアントサイド（implicit）フローをリ�
 
 - URL に `?demo=1` を付けると、ログインせずに mock-drive を使って全画面が動く。
 - mock-drive はメモリ上に、ルート「デモ」フォルダ・サブフォルダ・いくつかのノート（タスクリスト、画像埋め込み、`[[リンク]]`、コードブロック内の `- [ ]` を含む）・小さな画像（data URL から作った Blob）を持つ。
-- `version` も本物と同じく変更ごとに増やす。競合を試せるように、`window.__mockDrive.touch(fileId)` で外部変更を模擬できるようにする。
+- `version` は変更ごとに増やし、`headRevisionId` は本文が変わったときだけ変える（名前変更では変えない）。`trashed` も返す。競合を試せるように、`window.__mockDrive.touch(fileId)`（本文の外部変更）と `window.__mockDrive.trashExternally(fileId)`（外部でゴミ箱へ）を用意する。
 - 内容はリロードで消えてよい。
 
 ## 9. docs/SETUP.md（ユーザー向け、日本語）

@@ -63,43 +63,107 @@ export function isListLine(lineText) {
   return LIST_RE.test(lineText) || LIST_EMPTY_RE.test(lineText);
 }
 
-/**
- * フェンスコードブロック（``` / ~~~）の外にあるタスク行を、n 番目（0 始まり）だけ反転する。
- * 範囲外なら元のソースをそのまま返す。
- */
-export function toggleNthTask(source, n) {
-  const lines = source.split('\n');
-  let fence = null; // {ch, len}
-  let count = 0;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const f = /^ {0,3}(`{3,}|~{3,})/.exec(line);
-    if (fence) {
-      if (f && f[1][0] === fence.ch && f[1].length >= fence.len && /^ {0,3}[`~]+\s*$/.test(line)) {
-        fence = null;
-      }
-      continue;
-    }
-    if (f) {
-      fence = { ch: f[1][0], len: f[1].length };
-      continue;
-    }
-    if (TASK_RE.test(line)) {
-      if (count === n) {
-        lines[i] = toggleTaskAtLine(line);
-        return lines.join('\n');
-      }
-      count++;
-    }
+const TASK_CAND_RE = /^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s+(.*)$/;
+const LIST_MARKER_RE = /^\s*(?:>\s*)*(?:[-*+]|\d+[.)])(?:\s|$)/;
+const LINE_BREAK_RE = /\r\n|\r|\n/g;
+
+/** marked のトークン列を再帰的にたどり、task な list_item の本文（先頭行）を描画順に集める */
+export function collectTaskTexts(tokens, out = []) {
+  for (const t of tokens || []) {
+    if (!t || typeof t !== 'object') continue;
+    if (t.type === 'list_item' && t.task === true) out.push(String(t.text ?? ''));
+    if (Array.isArray(t.items)) collectTaskTexts(t.items, out);
+    if (Array.isArray(t.tokens)) collectTaskTexts(t.tokens, out);
   }
-  return source;
+  return out;
 }
 
-/** フェンス外のタスク行の数 */
-export function countTasks(source) {
-  let n = 0;
-  while (toggleNthTask(source, n) !== source) n++;
-  return n;
+/**
+ * タスク本文（collectTaskTexts の結果）を、ソースの行番号（0 始まり）に対応づける。
+ * 前の一致の次の行から順に走査し、フェンスコード内・リスト外のインデントコード内の行は除く。
+ * 行のチェックボックス後の本文（trim）が、タスク本文の先頭行（trim）と一致した行を採用する。
+ * ひとつでも対応づけられなければ null（呼び出し側はチェックボックスを無効化する）。
+ * @returns {number[] | null}
+ */
+export function findTaskLines(source, taskTexts) {
+  const lines = String(source).split(LINE_BREAK_RE);
+  const result = [];
+  let pos = 0;
+  let fence = null; // {ch, len}
+  let listCtx = false;
+  let cursor = 0; // lines を先頭から状態を進めながら読む位置
+  const stripLead = (t) => t.replace(/^\[[ xX]\][ \t]+/, '');
+
+  const advance = (i) => {
+    // 行 i が「コードの中」かどうかを返しつつ、fence / listCtx の状態を i まで進める
+    let inCode = false;
+    for (; cursor <= i; cursor++) {
+      const line = lines[cursor];
+      const unq = line.replace(/^\s*(?:>\s*)*/, '');
+      const f = /^ {0,3}(`{3,}|~{3,})/.exec(unq);
+      inCode = false;
+      if (fence) {
+        inCode = true;
+        if (f && f[1][0] === fence.ch && f[1].length >= fence.len && /^ {0,3}[`~]+\s*$/.test(unq)) fence = null;
+        continue;
+      }
+      if (f) {
+        fence = { ch: f[1][0], len: f[1].length };
+        inCode = true;
+        continue;
+      }
+      if (line.trim() === '') continue;
+      const indent = /^[ \t]*/.exec(line)[0].replace(/\t/g, '    ').length;
+      if (LIST_MARKER_RE.test(line) && (indent < 4 || listCtx)) {
+        listCtx = true;
+      } else if (indent >= 4 && !listCtx) {
+        inCode = true;
+      } else if (indent < 4 && !LIST_MARKER_RE.test(line)) {
+        listCtx = false;
+      }
+    }
+    return inCode;
+  };
+
+  for (const text of taskTexts) {
+    const want = String(text).split('\n')[0].trim();
+    const wantAlt = stripLead(want).trim();
+    let found = -1;
+    for (let i = pos; i < lines.length; i++) {
+      const inCode = advance(i);
+      if (inCode) continue;
+      const m = TASK_CAND_RE.exec(lines[i]);
+      if (!m) continue;
+      const got = m[1].trim();
+      if (got === want || got === wantAlt) {
+        found = i;
+        break;
+      }
+    }
+    if (found < 0) return null;
+    result.push(found);
+    pos = found + 1;
+  }
+  return result;
+}
+
+/** 指定した行（0 始まり）のチェックボックスだけを反転する。タスク行でなければ元のソースを返す。`>` やインデントは保つ。 */
+export function toggleTaskOnLine(source, lineIndex) {
+  const re = new RegExp(LINE_BREAK_RE.source, 'g');
+  let start = 0;
+  for (let i = 0; i < lineIndex; i++) {
+    const m = re.exec(source);
+    if (!m) return source;
+    start = m.index + m[0].length;
+  }
+  re.lastIndex = start;
+  const nl = re.exec(source);
+  const end = nl ? nl.index : source.length;
+  const line = source.slice(start, end);
+  const m = /^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+)\[([ xX])\](?=\s|$)/.exec(line);
+  if (!m) return source;
+  const next = `${m[1]}[${m[2] === ' ' ? 'x' : ' '}]${line.slice(m[0].length)}`;
+  return source.slice(0, start) + next + source.slice(end);
 }
 
 /** 行頭インデントを delta（正:増やす / 負:減らす）だけ変える。単位は2スペース。 */
@@ -170,6 +234,12 @@ export function pastedImageName(date, ext, existingNames = []) {
   let name = `${base}.${ext}`;
   for (let i = 1; taken.has(name); i++) name = `${base}-${i}.${ext}`;
   return name;
+}
+
+/** `YYYY-MM-DD HH:mm`（ローカル時刻）。タイムスタンプ（ms）または Date を受ける。 */
+export function formatDateTime(value) {
+  const d = value instanceof Date ? value : new Date(value);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /** `元の名前 (競合 YYYY-MM-DD HHmm).md` */

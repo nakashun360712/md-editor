@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   continueList, toggleTaskAtLine, toTaskLine, toggleBulletLine, toggleHeadingLine,
-  toggleNthTask, countTasks, indentLine, resolveRelativePath, parseObsidianEmbed,
-  pastedImageName, conflictFileName, sortEntries, isVisibleEntry, isListLine, FOLDER_MIME,
+  toggleTaskOnLine, collectTaskTexts, findTaskLines, indentLine, resolveRelativePath, parseObsidianEmbed,
+  pastedImageName, conflictFileName, formatDateTime, sortEntries, isVisibleEntry, isListLine, FOLDER_MIME,
 } from '../js/md-utils.js';
 
 test('continueList: 箇条書き・番号・タスク', () => {
@@ -67,33 +67,70 @@ test('isListLine', () => {
   assert.equal(isListLine('abc'), false);
 });
 
-test('toggleNthTask: 基本', () => {
-  const src = '- [ ] a\n- [x] b\ntext\n- [ ] c';
-  assert.equal(toggleNthTask(src, 0), '- [x] a\n- [x] b\ntext\n- [ ] c');
-  assert.equal(toggleNthTask(src, 1), '- [ ] a\n- [ ] b\ntext\n- [ ] c');
-  assert.equal(toggleNthTask(src, 2), '- [ ] a\n- [x] b\ntext\n- [x] c');
-  assert.equal(toggleNthTask(src, 3), src);
-  assert.equal(toggleNthTask(src, -1), src);
+test('toggleTaskOnLine: 行だけを反転し、> とインデントを保つ', () => {
+  const src = '- [ ] a\n> - [x] q\n  1. [ ] n\ntext [ ]';
+  assert.equal(toggleTaskOnLine(src, 0), '- [x] a\n> - [x] q\n  1. [ ] n\ntext [ ]');
+  assert.equal(toggleTaskOnLine(src, 1), '- [ ] a\n> - [ ] q\n  1. [ ] n\ntext [ ]');
+  assert.equal(toggleTaskOnLine(src, 2), '- [ ] a\n> - [x] q\n  1. [x] n\ntext [ ]');
+  assert.equal(toggleTaskOnLine(src, 3), src);
+  assert.equal(toggleTaskOnLine(src, 9), src);
+  assert.equal(toggleTaskOnLine('- [ ]\tA\r\n- [ ] B', 1), '- [ ]\tA\r\n- [x] B');
+  assert.equal(toggleTaskOnLine('- [ ]\tA', 0), '- [x]\tA');
 });
 
-test('toggleNthTask: コードブロック内は数えない', () => {
+test('collectTaskTexts: トークンを再帰的にたどる', () => {
+  const tokens = [
+    { type: 'list', items: [
+      { type: 'list_item', task: true, text: 'a', tokens: [{ type: 'list', items: [{ type: 'list_item', task: true, text: 'a1', tokens: [] }] }] },
+      { type: 'list_item', task: false, text: 'x', tokens: [] },
+    ] },
+    { type: 'blockquote', tokens: [{ type: 'list', items: [{ type: 'list_item', task: true, text: 'q\nmore', tokens: [] }] }] },
+  ];
+  assert.deepEqual(collectTaskTexts(tokens), ['a', 'a1', 'q\nmore']);
+});
+
+test('findTaskLines: 基本・ネスト・番号付き', () => {
+  const src = '- [ ] a\n  - [x] b\n1. [ ] c\ntext';
+  assert.deepEqual(findTaskLines(src, ['a', 'b', 'c']), [0, 1, 2]);
+});
+
+test('findTaskLines: 引用内のタスク', () => {
+  const src = '> - [ ] quoted\n\n- [ ] A\n- [ ] B\n';
+  assert.deepEqual(findTaskLines(src, ['quoted', 'A', 'B']), [0, 2, 3]);
+});
+
+test('findTaskLines: 空の - [ ] はタスクでないので飛ばす', () => {
+  const src = '- [ ]\n- [ ] A\n- [ ] B\n';
+  assert.deepEqual(findTaskLines(src, ['A', 'B']), [1, 2]);
+});
+
+test('findTaskLines: フェンス内のタスク行は対応づけない', () => {
   const src = ['- [ ] a', '```', '- [ ] code', '```', '- [ ] b', '~~~md', '- [ ] code2', '~~~', '- [ ] c'].join('\n');
-  assert.equal(countTasks(src), 3);
-  assert.equal(toggleNthTask(src, 1).split('\n')[4], '- [x] b');
-  assert.equal(toggleNthTask(src, 1).split('\n')[2], '- [ ] code');
-  assert.equal(toggleNthTask(src, 2).split('\n')[8], '- [x] c');
+  assert.deepEqual(findTaskLines(src, ['a', 'b', 'c']), [0, 4, 8]);
+  assert.deepEqual(findTaskLines('````\n```\n- [ ] x\n````\n- [ ] y', ['y']), [4]);
+  // フェンス内の行と同じ本文でも、フェンス内は選ばれない
+  assert.deepEqual(findTaskLines('```\n- [ ] A\n```\n- [ ] A', ['A']), [3]);
 });
 
-test('toggleNthTask: 長いフェンス内の短いフェンスでは閉じない', () => {
-  const src = '````\n```\n- [ ] x\n````\n- [ ] y';
-  assert.equal(countTasks(src), 1);
-  assert.equal(toggleNthTask(src, 0), '````\n```\n- [ ] x\n````\n- [x] y');
+test('findTaskLines: リスト外のインデントコード内は対応づけない', () => {
+  const src = 'para\n\n    - [ ] A\n\n- [ ] A\n';
+  assert.deepEqual(findTaskLines(src, ['A']), [4]);
 });
 
-test('toggleNthTask: ネストと番号付き', () => {
-  const src = '- [ ] a\n  - [ ] b\n1. [x] c';
-  assert.equal(toggleNthTask(src, 1), '- [ ] a\n  - [x] b\n1. [x] c');
-  assert.equal(toggleNthTask(src, 2), '- [ ] a\n  - [ ] b\n1. [ ] c');
+test('findTaskLines: チェックボックス直後のタブ', () => {
+  const src = '- [ ]\tA\n- [ ] B\n';
+  assert.deepEqual(findTaskLines(src, ['A', 'B']), [0, 1]);
+  assert.deepEqual(findTaskLines(src, ['B']), [1]);
+});
+
+test('findTaskLines: 生 HTML の input があっても行はずれない', () => {
+  const src = '<input type="checkbox"> raw\n\n- [ ] A\n- [ ] B\n';
+  assert.deepEqual(findTaskLines(src, ['A', 'B']), [2, 3]);
+});
+
+test('findTaskLines: 対応づけられなければ null', () => {
+  assert.equal(findTaskLines('- [ ] a\n', ['a', 'zzz']), null);
+  assert.equal(findTaskLines('```\n- [ ] a\n```\n', ['a']), null);
 });
 
 test('indentLine', () => {
@@ -152,4 +189,9 @@ test('sortEntries / isVisibleEntry', () => {
   assert.equal(isVisibleEntry(f('a.md')), true);
   assert.equal(isVisibleEntry(f('.hidden.md')), false);
   assert.equal(isVisibleEntry(f('a.png', 'image/png')), false);
+});
+
+test('formatDateTime', () => {
+  assert.equal(formatDateTime(new Date(2026, 0, 2, 3, 4, 5)), '2026-01-02 03:04');
+  assert.equal(formatDateTime(new Date(2026, 11, 31, 23, 59).getTime()), '2026-12-31 23:59');
 });

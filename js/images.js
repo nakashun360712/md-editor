@@ -4,7 +4,7 @@ import { toast } from './ui.js';
 
 const MAX_DIM = 2000;
 const MAX_BYTES = 2 * 1024 * 1024;
-const PLACEHOLDER = '![アップロード中…]()';
+const placeholderFor = () => `![アップロード中…#${Math.random().toString(36).slice(2, 10)}]()`;
 
 const EXT_BY_TYPE = {
   'image/png': 'png',
@@ -68,7 +68,7 @@ export async function prepareImage(file) {
  * @param {object} o
  * @param {object} o.drive
  * @param {() => ({docId: string, parentId: string} | null)} o.getTarget 現在のノートの情報
- * @param {object} o.api エディタ操作 {insertAtCursor(text), replaceFirst(from, to) -> bool}
+ * @param {object} o.api エディタ操作 {insertAtCursor(text), replaceFirst(from, to) -> bool, trackUpload(docId, promise)}
  */
 export function createImageInserter({ drive, getTarget, api }) {
   const reserved = new Map(); // attachments フォルダ ID -> Set(予約済みの名前)
@@ -88,30 +88,41 @@ export function createImageInserter({ drive, getTarget, api }) {
       toast('ノートを開いてから画像を追加してください', { error: true });
       return;
     }
-    api.insertAtCursor(files.map(() => PLACEHOLDER).join('\n'));
+    // ファイルごとに固有の仮文字列を使い、アップロードを始めたノートの中だけを書き換える
+    const placeholders = files.map(() => placeholderFor());
+    api.insertAtCursor(placeholders.join('\n'));
+    const inSameDoc = () => {
+      const current = getTarget();
+      return !!current && current.docId === target.docId;
+    };
+    const swap = (from, to) => (inSameDoc() ? api.replaceFirst(from, to) : false);
 
-    let attId = null;
-    for (const file of files) {
-      try {
-        const { blob, ext } = await prepareImage(file);
-        if (!attId) attId = await ensureAttachments(target.parentId);
-        const existing = new Set((await drive.listChildren(attId)).map((c) => c.name));
-        const used = reserved.get(attId) || new Set();
-        reserved.set(attId, used);
-        const name = pastedImageName(new Date(), ext, new Set([...existing, ...used]));
-        used.add(name);
-        await drive.uploadBlob(attId, name, blob);
-        const current = getTarget();
-        if (!current || current.docId !== target.docId) {
-          toast(`画像を保存しました（別のノートに切り替わったため挿入していません）: ${name}`, { error: true });
-          continue;
+    const work = (async () => {
+      let attId = null;
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const placeholder = placeholders[i];
+        try {
+          const { blob, ext } = await prepareImage(file);
+          if (!attId) attId = await ensureAttachments(target.parentId);
+          const existing = new Set((await drive.listChildren(attId)).map((c) => c.name));
+          const used = reserved.get(attId) || new Set();
+          reserved.set(attId, used);
+          const name = pastedImageName(new Date(), ext, new Set([...existing, ...used]));
+          used.add(name);
+          await drive.uploadBlob(attId, name, blob);
+          if (!swap(placeholder, `![](attachments/${encodeURIComponent(name)})`)) {
+            toast(`画像を保存しました（ノートに挿入できませんでした）: ${name}`, { error: true });
+          }
+        } catch (e) {
+          swap(placeholder, '');
+          toast(`画像のアップロードに失敗しました: ${e.message}`, { error: true });
         }
-        api.replaceFirst(PLACEHOLDER, `![](attachments/${encodeURIComponent(name)})`);
-      } catch (e) {
-        api.replaceFirst(PLACEHOLDER, '');
-        toast(`画像のアップロードに失敗しました: ${e.message}`, { error: true });
       }
-    }
+    })();
+    // ノートを切り替える前に、エディタがこの完了を待てるようにする
+    if (api.trackUpload) api.trackUpload(target.docId, work);
+    await work;
   }
 
   return { insertFiles };

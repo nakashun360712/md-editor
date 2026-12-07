@@ -4,7 +4,7 @@ import { FOLDER_MIME, sortEntries } from './md-utils.js';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
-const META_FIELDS = 'id,name,mimeType,modifiedTime,version,parents';
+const META_FIELDS = 'id,name,mimeType,modifiedTime,version,parents,headRevisionId,trashed';
 
 export class DriveError extends Error {
   constructor(status, message) {
@@ -92,10 +92,13 @@ export async function readBlob(id) {
   return res.blob();
 }
 
-export async function updateText(id, text) {
+/** keepalive: true はページを閉じる直前の最終保存用（ブラウザ側の上限は約 64KB。呼び出し側で本文サイズを確認する） */
+export async function updateText(id, text, { keepalive = false } = {}) {
+  const init = { method: 'PATCH', headers: { 'Content-Type': 'text/markdown; charset=UTF-8' }, body: text };
+  if (keepalive) init.keepalive = true;
   const res = await request(
-    `${UPLOAD}/files/${encodeURIComponent(id)}?uploadType=media&fields=id,version,modifiedTime`,
-    { method: 'PATCH', headers: { 'Content-Type': 'text/markdown; charset=UTF-8' }, body: text },
+    `${UPLOAD}/files/${encodeURIComponent(id)}?uploadType=media&fields=${META_FIELDS}`,
+    init,
   );
   return res.json();
 }
@@ -170,9 +173,10 @@ export async function findByName(name) {
   return j.files || [];
 }
 
+/** 本文検索。.md だけに絞るのは呼び出し側（isVisibleEntry） */
 export async function search(text) {
   const params = new URLSearchParams({
-    q: `fullText contains '${esc(text)}' and trashed = false and name contains '.md'`,
+    q: `fullText contains '${esc(text)}' and trashed = false`,
     fields: `files(${META_FIELDS})`,
     pageSize: '50',
   });

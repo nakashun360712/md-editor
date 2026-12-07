@@ -31,6 +31,8 @@ function meta(n) {
     mimeType: n.mimeType,
     modifiedTime: n.modifiedTime,
     version: String(n.version),
+    headRevisionId: `rev-${n.rev}`,
+    trashed: !!n.trashed,
     parents: [...n.parents],
   };
 }
@@ -43,6 +45,7 @@ function add({ id, name, mimeType, parent, content = null }) {
     parents: parent ? [parent] : [],
     modifiedTime: now(),
     version: 1,
+    rev: 1, // headRevisionId の元。本文が変わったときだけ進める（rename では進めない）
     content,
     trashed: false,
   };
@@ -50,14 +53,16 @@ function add({ id, name, mimeType, parent, content = null }) {
   return node;
 }
 
-function get(id) {
+function get(id, { allowTrashed = false } = {}) {
   const n = nodes.get(id);
-  if (!n || n.trashed) throw new DriveError(404, 'ファイルが見つかりません');
+  if (!n || (n.trashed && !allowTrashed)) throw new DriveError(404, 'ファイルが見つかりません');
   return n;
 }
 
-function bump(n) {
+/** version / modifiedTime を進める。content が true なら本文の変更として headRevisionId も進める */
+function bump(n, content = false) {
   n.version += 1;
+  if (content) n.rev += 1;
   n.modifiedTime = now();
 }
 
@@ -157,12 +162,12 @@ export async function listChildren(folderId) {
 
 export async function getMetadata(id) {
   await delay(15);
-  return meta(get(id));
+  return meta(get(id, { allowTrashed: true }));
 }
 
 export async function readText(id) {
   await delay();
-  const n = get(id);
+  const n = get(id, { allowTrashed: true });
   return typeof n.content === 'string' ? n.content : '';
 }
 
@@ -172,12 +177,13 @@ export async function readBlob(id) {
   return n.content instanceof Blob ? n.content : new Blob([n.content || ''], { type: n.mimeType });
 }
 
-export async function updateText(id, text) {
+export async function updateText(id, text, { keepalive = false } = {}) {
+  void keepalive;
   await delay();
-  const n = get(id);
+  const n = get(id, { allowTrashed: true }); // 本物の Drive もゴミ箱のファイルへ書けてしまうので、モックも同じにする
   n.content = text;
-  bump(n);
-  return { id: n.id, version: String(n.version), modifiedTime: n.modifiedTime };
+  bump(n, true);
+  return meta(n);
 }
 
 export async function createText(parentId, name, text) {
@@ -202,7 +208,7 @@ export async function rename(id, newName) {
   await delay();
   const n = get(id);
   n.name = newName;
-  bump(n);
+  bump(n); // 本文は変わらないので headRevisionId は進めない
   return meta(n);
 }
 
@@ -246,16 +252,22 @@ export async function search(text) {
 // ---- デモ用フック: コンソールから window.__mockDrive.touch(fileId) で外部変更を模擬 ----
 if (typeof window !== 'undefined') {
   window.__mockDrive = {
-    /** ファイルを外部で書き換えた状態にする（version が進み、末尾に1行追記される） */
+    /** ファイルを外部で書き換えた状態にする（version と headRevisionId が進み、末尾に1行追記される） */
     touch(fileId) {
       const n = get(fileId);
       if (typeof n.content === 'string') n.content += `\n\n(外部で変更されました ${new Date().toLocaleTimeString('ja-JP')})\n`;
-      bump(n);
+      bump(n, true);
+      return meta(n);
+    },
+    /** ファイルを外部でゴミ箱へ入れた状態にする（getMetadata は trashed: true を返す） */
+    trashExternally(fileId) {
+      const n = get(fileId);
+      n.trashed = true;
       return meta(n);
     },
     /** 全ファイル一覧（id と名前の確認用） */
     files() {
-      return [...nodes.values()].filter((n) => !n.trashed).map((n) => ({ id: n.id, name: n.name, version: n.version }));
+      return [...nodes.values()].filter((n) => !n.trashed).map((n) => ({ id: n.id, name: n.name, version: n.version, headRevisionId: `rev-${n.rev}` }));
     },
     text(fileId) {
       return get(fileId).content;

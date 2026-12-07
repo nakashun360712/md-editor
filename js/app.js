@@ -5,7 +5,7 @@ import { createMetaCache, createTree } from './tree.js';
 import { createEditor } from './editor.js';
 import { createPreview } from './preview.js';
 import { createImageInserter } from './images.js';
-import { toggleNthTask } from './md-utils.js';
+import { toggleTaskOnLine } from './md-utils.js';
 import { promptText, choiceDialog, pickFolderDialog, toast } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -125,8 +125,14 @@ async function startMain(drive) {
     drive,
     meta,
     getContext: previewContext,
-    onToggleTask(n) {
-      editor.applyText(toggleNthTask(editor.getText(), n));
+    onToggleTask(lineIndex, renderedSource) {
+      // プレビューを描画したあとに本文が変わっていたら、行番号がずれるので反映しない
+      if (editor.getText() !== renderedSource) {
+        toast('本文が変更されたため、プレビューを更新しました。もう一度操作してください');
+        renderNow();
+        return;
+      }
+      editor.applyText(toggleTaskOnLine(renderedSource, lineIndex));
       renderNow();
     },
     onOpenNote: (entry) => openFile(entry),
@@ -144,6 +150,13 @@ async function startMain(drive) {
     onChange: scheduleRender,
     onFolderChanged: (folderId) => tree.refreshFolder(folderId),
     getImages: () => images,
+    getRootId: () => root.id,
+    onDocSwitched: () => afterOpen(),
+    onDocClosed: () => {
+      storage.remove('lastFileId');
+      showDocName(null);
+      el.preview.replaceChildren();
+    },
   });
   images = createImageInserter({
     drive,
@@ -167,7 +180,7 @@ async function startMain(drive) {
     onRenamed(entry) {
       const d = editor.getDoc();
       if (d && entry.id === d.id) {
-        editor.setName(entry.name, entry.version);
+        editor.setName(entry.name);
         showDocName(entry.name);
       }
     },
@@ -183,14 +196,8 @@ async function startMain(drive) {
     el.docName.textContent = name ? name.replace(/\.md$/i, '') : 'ノートを選択してください';
   }
 
-  async function openFile(entry) {
-    if (!isWide()) setSidebar(false);
-    try {
-      await editor.open(entry);
-    } catch (e) {
-      toast(`ノートを開けませんでした: ${e.message}`, { error: true });
-      return;
-    }
+  /** ノートが開けた（切り替わった）あとの画面更新 */
+  function afterOpen() {
     const d = editor.getDoc();
     if (!d) return;
     storage.set('lastFileId', d.id);
@@ -198,6 +205,22 @@ async function startMain(drive) {
     tree.setActive(d.id, d.parentId);
     el.preview.scrollTop = 0;
     renderNow();
+  }
+
+  let openingId = null;
+  async function openFile(entry) {
+    if (openingId === entry.id) return; // 同じノートを読み込み中のタップは無視
+    openingId = entry.id;
+    if (!isWide()) setSidebar(false);
+    try {
+      const opened = await editor.open(entry);
+      if (!opened) return; // 取り消された・保留・より新しい open に置き換えられた
+      afterOpen();
+    } catch (e) {
+      toast(`ノートを開けませんでした: ${e.message}`, { error: true });
+    } finally {
+      if (openingId === entry.id) openingId = null;
+    }
   }
 
   async function closeDoc() {
@@ -226,9 +249,9 @@ async function startMain(drive) {
     const name = /\.md$/i.test(input) ? input : `${input}.md`;
     if (name === d.name) return;
     try {
-      const updated = await drive.rename(d.id, name);
+      await drive.rename(d.id, name);
       meta.invalidate(d.id);
-      editor.setName(name, updated.version);
+      editor.setName(name);
       showDocName(name);
       tree.refreshFolder(d.parentId);
     } catch (e) {
@@ -339,8 +362,10 @@ async function startMain(drive) {
     try {
       const m = await drive.getMetadata(lastId);
       const chain = await meta.chain(m.parents && m.parents[0], root.id);
-      if (chain) await openFile(m);
-      else storage.remove('lastFileId');
+      if (chain) {
+        await openFile(m);
+        if (!editor.getDoc()) storage.remove('lastFileId'); // ゴミ箱のノートを閉じたときなど
+      } else storage.remove('lastFileId');
     } catch {
       storage.remove('lastFileId');
     }

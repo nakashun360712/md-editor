@@ -3,7 +3,7 @@
 // 取得手順は docs/SETUP.md を参照。
 
 // ↓↓↓ ここを自分の OAuth クライアント ID に書き換える ↓↓↓
-export const CLIENT_ID = 'YOUR_CLIENT_ID.apps.googleusercontent.com';
+export const CLIENT_ID = '888934149942-lgdlqsiahba6i7g1p29ntfpouh3u7dmb.apps.googleusercontent.com';
 // ↑↑↑ ここまで ↑↑↑
 
 export const SCOPE = 'https://www.googleapis.com/auth/drive';

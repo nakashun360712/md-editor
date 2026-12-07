@@ -5,10 +5,15 @@ import {
 } from './md-utils.js';
 import { storage } from './config.js';
 import { choiceDialog, toast } from './ui.js';
+import { merge3, mapCursor } from './merge.js';
 
 const AUTOSAVE_MS = 1500;
 const DRAFT_MS = 300;
 const KEEPALIVE_MAX_BYTES = 60000; // fetch keepalive の本文上限（約64KB）に収める
+const POLL_MS = 60000; // 表示中に外部変更を確認する間隔（§14.3）
+const MERGE_MAX_TRIES = 3; // 自動マージのやり直しの上限（超えたら競合モーダル）
+const MERGE_TOAST_MS = 10000; // 「自動でまとめました」のトーストは同じノートで10秒に1回まで
+const DRAFT_BASE_MAX_BYTES = 200 * 1024; // これを超えるノートでは下書きに baseText を保存しない
 const STATUS_LABEL = {
   none: '',
   saved: '保存済み',
@@ -33,12 +38,15 @@ const STATUS_LABEL = {
  * @param {() => string} o.getRootId ルートフォルダ ID（ゴミ箱のノートを別ファイルに保存するときの退避先）
  * @param {() => void} o.onDocSwitched エディタの内部で別ファイルへ切り替えた（ゴミ箱のノートの保存先など）
  * @param {() => void} o.onDocClosed エディタの内部でノートを閉じた
+ * @param {number} [o.pollMs] 表示中に外部変更を確認する間隔（ミリ秒。既定 60000）
  */
 export function createEditor({
   textarea, statusEl, toolbarEl, fileInput, drive, onToggleMode, onChange, onFolderChanged, getImages, getCompletion,
-  getRootId, onDocSwitched, onDocClosed,
+  getRootId, onDocSwitched, onDocClosed, pollMs = POLL_MS,
 }) {
-  /** @type {null | {id, name, parentId, baseRev, savedText, dirty, conflict, trashed, remoteRev, trashedPrompt}} */
+  // savedText: 最後に Drive と一致していた本文（読み込み時・保存成功時・マージ保存成功時）。三方向マージの base（§14.2）
+  // remoteRev / remoteText: 競合の確認で見た Drive 側の最新の版と本文
+  /** @type {null | {id, name, parentId, baseRev, savedText, dirty, conflict, trashed, remoteRev, remoteText, trashedPrompt}} */
   let doc = null;
   let autosaveTimer = null;
   let draftTimer = null;
@@ -49,6 +57,8 @@ export function createEditor({
   let lockCount = 0; // > 0 の間、テキストエリアは readOnly（await 中の入力を失わないため）
   let openGen = 0; // open() の世代。最新の呼び出しだけが結果を反映できる
   const uploads = new Map(); // docId -> Set<Promise>（進行中の画像アップロード）
+  const mergeToastAt = new Map(); // docId -> 最後に「自動でまとめました」を出した時刻
+  let externalChecking = false;
 
   function setStatus(s) {
     status = s;
@@ -83,7 +93,13 @@ export function createEditor({
     clearTimeout(draftTimer);
     if (!doc) return;
     if (doc.dirty) {
-      storage.set(`draft:${doc.id}`, { text: textarea.value, baseRev: doc.baseRev, savedAt: Date.now() });
+      const draft = { text: textarea.value, baseRev: doc.baseRev, savedAt: Date.now() };
+      // 自動マージの基準（baseText）も残す。大きいノート・容量不足のときは本文だけ保存する（本文を失わないことを優先）
+      const withBase =
+        typeof doc.savedText === 'string' && byteLength(doc.savedText) <= DRAFT_BASE_MAX_BYTES
+          ? { ...draft, baseText: doc.savedText }
+          : null;
+      if (!withBase || !storage.set(`draft:${doc.id}`, withBase)) storage.set(`draft:${doc.id}`, draft);
     }
   }
   function scheduleDraft() {
@@ -154,6 +170,14 @@ export function createEditor({
             wrote = true;
             continue;
           }
+          // 変更箇所が重ならなければ、自動で両方をまとめて保存する（§14.3）
+          const am = await autoMerge(d, { keepalive });
+          if (doc !== d) return 'clean';
+          if (am === 'merged') {
+            wrote = true;
+            continue;
+          }
+          if (am === 'trashed') return 'trashed';
           d.conflict = true;
           setStatus('conflict');
           saveDraftNow();
@@ -203,15 +227,128 @@ export function createEditor({
         d.conflict = false;
         d.dirty = false;
         d.remoteRev = null;
+        d.remoteText = null;
         storage.remove(`draft:${d.id}`);
         setStatus('saved');
         return 'same';
       }
       d.remoteRev = m2.headRevisionId;
+      d.remoteText = text;
       return 'differs';
     }
     d.remoteRev = null;
+    d.remoteText = null;
     return 'differs';
+  }
+
+  // ---------- 自動マージ（§14） ----------
+  /** Drive 側の最新内容を（メタデータ→本文→メタデータで）安定して読む。{trashed:true} | {text, rev} | null（読めない・ノートが切り替わった） */
+  async function readRemoteStable(d) {
+    for (let i = 0; i < 3; i++) {
+      const m1 = await drive.getMetadata(d.id);
+      if (doc !== d) return null;
+      if (m1.trashed) return { trashed: true };
+      const text = await drive.readText(d.id);
+      const m2 = await drive.getMetadata(d.id);
+      if (doc !== d) return null;
+      if (m2.headRevisionId === m1.headRevisionId) return { text, rev: m2.headRevisionId };
+    }
+    return null;
+  }
+
+  function notifyMerged(d) {
+    const now = Date.now();
+    const last = mergeToastAt.get(d.id);
+    if (last !== undefined && now - last < MERGE_TOAST_MS) return;
+    mergeToastAt.set(d.id, now);
+    toast('別の場所の変更と自動でまとめました');
+  }
+
+  /**
+   * 保存時に Drive 側が進んでいたとき、変更箇所が重ならなければ merge3(base, 現在の本文, Drive の最新) を保存する。
+   * 書く直前に必ず headRevisionId を確認し、また変わっていたら最新を読み直してやり直す（最大 MERGE_MAX_TRIES 回）。
+   * 書いている間（ロック中）に本文が変わっていたら、画面は置き換えず、その時点の本文を local としてやり直す。
+   * 前提: reconcile(d) が 'differs' を返した直後（d.remoteRev / d.remoteText が Drive の最新）。
+   * @returns {Promise<'merged' | 'conflict' | 'trashed' | 'gone'>} 'conflict' のとき d.remoteRev / d.remoteText は Drive の最新
+   */
+  async function autoMerge(d, { keepalive = false } = {}) {
+    if (typeof d.remoteRev !== 'string' || typeof d.remoteText !== 'string') return 'conflict';
+    let base = d.savedText; // local と remote の共通の祖先
+    let remote = { text: d.remoteText, rev: d.remoteRev };
+    for (let attempt = 0; attempt < MERGE_MAX_TRIES; attempt++) {
+      if (doc !== d) return 'gone';
+      const local = textarea.value; // 以降、ロックを取るまで await しない
+      const m = merge3(base, local, remote.text);
+      if (!m.ok) break;
+      const step = await withLock(async () => {
+        const cur = await drive.getMetadata(d.id);
+        if (doc !== d) return { kind: 'gone' };
+        if (cur.trashed) return { kind: 'trashed' };
+        if (cur.headRevisionId !== remote.rev) return { kind: 'moved' }; // 確認したあと、さらに更新された
+        let res = cur;
+        if (m.text !== remote.text) {
+          const useKeepalive = keepalive && byteLength(m.text) < KEEPALIVE_MAX_BYTES;
+          res = await drive.updateText(d.id, m.text, useKeepalive ? { keepalive: true } : undefined);
+        }
+        return { kind: 'written', rev: res.headRevisionId };
+      });
+      if (step.kind === 'gone' || doc !== d) return 'gone';
+      if (step.kind === 'trashed') {
+        await handleTrashed(d);
+        return 'trashed';
+      }
+      if (step.kind === 'moved') {
+        const r = await readRemoteStable(d);
+        if (doc !== d) return 'gone';
+        if (!r) break;
+        if (r.trashed) {
+          await handleTrashed(d);
+          return 'trashed';
+        }
+        remote = r; // base は変えない（まだ何も書いていない）
+        continue;
+      }
+      // Drive は m.text になった
+      d.baseRev = step.rev;
+      d.savedText = m.text;
+      d.remoteRev = null;
+      d.remoteText = null;
+      if (textarea.value === local) {
+        replaceText(m.text);
+        d.dirty = false;
+        d.conflict = false;
+        storage.remove(`draft:${d.id}`);
+        setStatus('saved');
+        notifyMerged(d);
+        return 'merged';
+      }
+      // 書いている間に入力があった。画面は置き換えず、いまの本文を local として、
+      // local（書く前の本文）を祖先、Drive（m.text）を remote にして、もう一度まとめる
+      d.dirty = true;
+      setStatus('dirty');
+      saveDraftNow();
+      notifyMerged(d);
+      base = local;
+      remote = { text: m.text, rev: step.rev };
+    }
+    d.remoteRev = remote.rev;
+    d.remoteText = remote.text;
+    return 'conflict';
+  }
+
+  /** 下書きと Drive の最新を自動でまとめられるなら、まとめた本文。無理（基準が取れない・重なる）なら null */
+  async function draftMergeText(d, draft) {
+    let base = typeof draft.baseText === 'string' ? draft.baseText : null;
+    if (base === null && draft.baseRev && typeof drive.readRevisionText === 'function') {
+      try {
+        base = await drive.readRevisionText(d.id, draft.baseRev);
+      } catch {
+        base = null; // 版が取れない（404 など）→ 自動マージは諦める
+      }
+    }
+    if (typeof base !== 'string') return null;
+    const m = merge3(base, draft.text, d.savedText);
+    return m.ok ? m.text : null;
   }
 
   // ---------- ゴミ箱のノート ----------
@@ -265,7 +402,7 @@ export function createEditor({
               storage.remove(`draft:${d.id}`);
               doc = {
                 id: created.id, name: created.name, parentId: parent, baseRev: created.headRevisionId,
-                savedText: text, dirty: false, conflict: false, trashed: false, remoteRev: null, trashedPrompt: null,
+                savedText: text, dirty: false, conflict: false, trashed: false, remoteRev: null, remoteText: null, trashedPrompt: null,
               };
               if (textarea.value !== text) {
                 doc.dirty = true;
@@ -363,6 +500,7 @@ export function createEditor({
           d.savedText = sent;
           d.conflict = false;
           d.remoteRev = null;
+          d.remoteText = null;
           if (doc === d && textarea.value === sent) {
             d.dirty = false;
             storage.remove(`draft:${d.id}`);
@@ -425,21 +563,46 @@ export function createEditor({
       d.dirty = false;
       d.conflict = false;
       d.remoteRev = null;
+      d.remoteText = null;
       storage.remove(`draft:${d.id}`);
-      if (changed) setText(text);
+      if (changed) replaceText(text);
       setStatus('saved');
       return changed ? 'loaded' : 'same';
     });
   }
 
-  function setText(text) {
-    const pos = Math.min(textarea.selectionStart, text.length);
+  /**
+   * 本文を差し替える。カーソル・選択範囲・スクロール位置は、mapCursor で新しい本文の対応する位置へ移す（§14.3）。
+   * （undo の履歴は失われる）
+   */
+  function replaceText(text) {
+    const before = textarea.value;
+    if (before === text) return;
+    const selS = textarea.selectionStart;
+    const selE = textarea.selectionEnd;
+    const s = mapCursor(before, text, selS);
+    const e = selE === selS ? s : mapCursor(before, text, selE);
+    const top = textarea.scrollTop;
+    let shift = 0;
+    const nLines = before.split('\n').length;
+    const lineH = textarea.scrollHeight && nLines ? textarea.scrollHeight / nLines : 0;
+    if (lineH && top > 0) {
+      // 画面の一番上の行が、新しい本文でどの行になるか
+      const topLine = Math.min(nLines - 1, Math.floor(top / lineH));
+      let lineStart = 0;
+      for (let i = 0; i < topLine; i++) lineStart = before.indexOf('\n', lineStart) + 1;
+      const mapped = mapCursor(before, text, lineStart);
+      let mappedLine = 0;
+      for (let p = text.indexOf('\n'); p !== -1 && p < mapped; p = text.indexOf('\n', p + 1)) mappedLine++;
+      shift = (mappedLine - topLine) * lineH;
+    }
     textarea.value = text;
     try {
-      textarea.setSelectionRange(pos, pos);
+      textarea.setSelectionRange(s, e);
     } catch {
       /* 無視 */
     }
+    textarea.scrollTop = Math.max(0, top + shift);
     if (onChange) onChange();
   }
 
@@ -448,19 +611,42 @@ export function createEditor({
 
   /** 端末の下書きが、Drive 側の変更より古いとき。3択のうち必ずひとつを選ばせる */
   async function resolveStaleDraft(d, draft) {
+    // 下書きの日時がかなり前の可能性があるので、自動ではまとめない。重ならないときだけ選択肢に出す（§14.3）
+    const mergedText = await draftMergeText(d, draft);
+    if (doc !== d) return;
     for (;;) {
+      const choices = [
+        { label: '下書きを別ファイルとして保存', value: 'copy' },
+        { label: 'Drive の内容を使う（下書きを破棄）', value: 'theirs' },
+        { label: '下書きで上書き', value: 'mine', variant: 'danger' },
+      ];
+      if (mergedText !== null) choices.unshift({ label: '自動でまとめる', value: 'merge' });
       const choice = await choiceDialog({
         title: '未保存の下書きがあります',
-        message: `端末に未保存の下書きがあります（${formatDateTime(draft.savedAt)}）。そのあと Drive 側も変更されています。`,
-        choices: [
-          { label: '下書きを別ファイルとして保存', value: 'copy' },
-          { label: 'Drive の内容を使う（下書きを破棄）', value: 'theirs' },
-          { label: '下書きで上書き', value: 'mine', variant: 'danger' },
-        ],
+        message:
+          `端末に未保存の下書きがあります（${formatDateTime(draft.savedAt)}）。そのあと Drive 側も変更されています。` +
+          (mergedText !== null ? '変更箇所が重なっていないので、両方をまとめることもできます。' : ''),
+        choices,
         cancelLabel: null,
         dismissable: false,
       });
       if (doc !== d) return;
+      if (choice === 'merge') {
+        // まとめた本文を画面に出し、未保存として通常の保存に任せる（保存時にもう一度 Drive の版を確認する）
+        if (mergedText === d.savedText) {
+          storage.remove(`draft:${d.id}`);
+          setStatus('saved');
+          toast('下書きの内容はすでに Drive に含まれていました');
+          return;
+        }
+        textarea.value = mergedText;
+        d.dirty = true;
+        saveDraftNow();
+        setStatus('dirty');
+        scheduleAutosave();
+        toast('下書きと Drive の内容を自動でまとめました');
+        return;
+      }
       if (choice === 'copy') {
         try {
           const name = conflictFileName(d.name, new Date());
@@ -564,6 +750,7 @@ export function createEditor({
         conflict: false,
         trashed: false,
         remoteRev: null,
+        remoteText: null,
         trashedPrompt: null,
       };
       doc = d;
@@ -631,23 +818,32 @@ export function createEditor({
     return r;
   }
 
-  /** ウィンドウに戻ってきたとき、外部で更新されていて未編集なら黙って再読み込み */
+  /**
+   * ウィンドウに戻ってきたとき・表示中の定期確認（§6.3, §14.3）。外部で更新されていて、
+   * 未編集なら黙って再読み込み（カーソル位置は保つ）、編集中なら保存処理に任せる（重ならなければ自動でまとめて保存、重なれば競合）。
+   */
   async function checkExternal() {
     const d = doc;
-    if (!d || d.conflict || d.dirty || d.trashed || savePromise || lockCount > 0) return;
+    if (!d || d.conflict || d.trashed || savePromise || lockCount > 0 || externalChecking) return;
+    externalChecking = true;
     try {
       const meta = await drive.getMetadata(d.id);
-      if (doc !== d || d.dirty || savePromise || lockCount > 0) return;
+      if (doc !== d || d.conflict || savePromise || lockCount > 0) return;
       if (meta.trashed) {
         await handleTrashed(d);
         return;
       }
-      if (meta.headRevisionId !== d.baseRev) {
-        const r = await loadRemote(d);
-        if (r === 'loaded') toast('外部の変更を読み込みました', { duration: 2000 });
+      if (meta.headRevisionId === d.baseRev) return;
+      if (d.dirty) {
+        await save(); // runSave が版の不一致を見つけて自動マージ / 競合モーダルへ進む
+        return;
       }
+      const r = await loadRemote(d);
+      if (r === 'loaded') toast('外部の変更を読み込みました', { duration: 2000 });
     } catch {
       /* 失敗は無視（次回の保存時に検出される） */
+    } finally {
+      externalChecking = false;
     }
   }
 
@@ -821,6 +1017,11 @@ export function createEditor({
     }
   });
   window.addEventListener('focus', checkExternal);
+  // 表示中は定期的に外部変更を確認する（ページが hidden の間はしない）
+  const pollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') checkExternal();
+  }, pollMs);
+  if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref();
   window.addEventListener('pagehide', () => {
     saveDraftNow();
     save({ keepalive: true }).catch(() => {});

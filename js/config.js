@@ -30,11 +30,13 @@ export const storage = {
       return fallback;
     }
   },
+  /** 保存できたら true（容量超過などで保存できなければ false。呼び出し側が無視してもよい） */
   set(key, value) {
     try {
       localStorage.setItem(PREFIX + key, JSON.stringify(value));
+      return true;
     } catch {
-      /* 容量超過などは無視 */
+      return false;
     }
   },
   remove(key) {

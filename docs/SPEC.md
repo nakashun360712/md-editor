@@ -55,8 +55,20 @@ Google の **OAuth 2.0 クライアントサイド（implicit）フローをリ�
 - 戻ってきたら `location.hash` から `access_token` と `expires_in` を取り出し、localStorage に `{token, expiresAt}` で保存し、`history.replaceState` で hash を消す。`error` が返ったらエラー表示。
 - `getToken()`：有効期限の 60 秒前を過ぎていたら null。
 - `signIn()`：リダイレクトを開始する。**呼ぶ前に必ず editor の未保存内容を下書きとして保存する**（§6.4）。
-- `signOut()`：保存したトークンを消し、`https://oauth2.googleapis.com/revoke?token=...` に POST（失敗は無視）。
+- `signOut()`：保存したトークンを消し、`https://oauth2.googleapis.com/revoke?token=...` に POST（失敗は無視）。自動ログイン用の記録（下記）も消す。
 - Drive API が 401 を返したら、トークンを消して「再ログインが必要です」のバナーを出し、ボタンで `signIn()`。自動でリダイレクトはしない（入力中の操作を邪魔しないため）。
+
+### 3.1 自動ログイン
+
+implicit フローではトークンが 1 時間で切れ、リフレッシュトークンも使えない。スマホでは開くたびにトークンが切れているので、ボタンを押さなくても `prompt=none` のリダイレクトで取り直す。
+
+- ログインに成功したら localStorage の `auth:auto` を `'1'` にし、Drive API の `about?fields=user(emailAddress)` で取ったメールアドレスを `auth:hint` に保存する（失敗は無視）。`signIn()` は `auth:hint` があれば `login_hint` に付ける。
+- 起動時にトークンがなく、`canAutoSignIn()` が true なら、「ログインしています…」を表示して `signIn({ silent: true })`（`prompt=none` 付き）を呼ぶ。
+- `canAutoSignIn()`：`auth:auto` があり（この機能より前のログインで `auth:token` だけ残っている端末も含む）、直前 60 秒以内に自動ログインを試していない（`auth:autoAt`）とき true。繰り返しのリダイレクトを防ぐ。
+- Google が `interaction_required`・`login_required`・`consent_required`・`account_selection_required` を返したら、エラーは出さずに通常のログイン画面（ボタン）を出す。その他のエラーは今までどおり表示する。
+- アプリ表示中に画面がバックグラウンドから戻ったとき（`visibilitychange` で visible）、トークンが切れていて `canAutoSignIn()` が true なら、下書きを保存してから `signIn({ silent: true })`。
+- 使用中の 401 は上記のとおりバナーにする（自動ではリダイレクトしない）。
+- ログアウトしたら `auth:auto`・`auth:hint`・`auth:autoAt` を消し、次回はボタンを出す。
 - CLIENT_ID がプレースホルダのままなら、ログイン画面に「docs/SETUP.md の手順で CLIENT_ID を設定してください」と表示し、デモモードへのリンクを出す。
 
 ## 4. Drive API ラッパー（js/drive.js）
@@ -204,7 +216,7 @@ Google の **OAuth 2.0 クライアントサイド（implicit）フローをリ�
 6. ローカルで試す：`python3 -m http.server 8080` → `http://localhost:8080/`
 7. GitHub Pages で公開する（リポジトリ Settings → Pages → main ブランチ / root）
 8. iPhone：Safari で開く → 共有 → ホーム画面に追加
-9. 注意：テストモードでは約7日ごとに再同意が要ること、アクセストークンは1時間で切れて再ログインが要ること（ログイン済みなら自動で戻ってくる）
+9. 注意：テストモードでは約7日ごとに再同意が要ること、アクセストークンは1時間で切れること（起動時と画面に戻ったときは自動でログインし直す。使用中に切れたらバナーのボタンで再ログイン）
 
 ## 10. 範囲外（v1 ではやらない）
 

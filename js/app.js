@@ -77,6 +77,12 @@ async function boot() {
       return;
     }
     if (!auth.getToken()) {
+      // 前にログインしていれば、ボタンを押さずに自動ログインを試す（失敗して戻ってきたら下のボタンを出す）
+      if (!loginError && !r.silentFailed && auth.canAutoSignIn()) {
+        showScreen({ title: 'md-editor', message: 'ログインしています…', actions: [] });
+        auth.signIn({ silent: true });
+        return;
+      }
       showScreen({
         title: 'md-editor',
         message: loginError || 'Google ドライブにログインして始めます。',
@@ -191,6 +197,14 @@ async function startMain(drive) {
     onUploaded: (file) => vault.add(file),
   });
   auth.setBeforeSignIn(() => editor.saveDraftNow());
+  if (!demo) {
+    // スマホでアプリに戻ってきたときにトークンが切れていたら、下書きを保存してから自動ログインする
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && !auth.getToken() && auth.canAutoSignIn()) {
+        auth.signIn({ silent: true });
+      }
+    });
+  }
 
   // ---- ツリー ----
   const tree = createTree({

@@ -7,7 +7,9 @@ import { createPreview } from './preview.js';
 import { createImageInserter } from './images.js';
 import { createVaultIndex, readVaultAppConfig } from './vault-index.js';
 import { createOutsideLookup } from './outside.js';
-import { createLinkCompletion } from './link-completion.js';
+import { createCompletion, linkSource, tagSource } from './link-completion.js';
+import { createTagIndex } from './tag-index.js';
+import { createTagPanel } from './tag-panel.js';
 import { attachmentPlan, findHeadingLine } from './links.js';
 import { toggleTaskOnLine } from './md-utils.js';
 import { promptText, choiceDialog, pickFolderDialog, formDialog, toast } from './ui.js';
@@ -111,6 +113,7 @@ async function startMain(drive) {
   const meta = createMetaCache(drive);
   const vault = createVaultIndex({ drive }); // §12.1 vault 全体の索引（[[リンク]] の解決と補完に使う）
   const outside = createOutsideLookup({ drive }); // §13 vault の外にあるファイルの検索（セッション中キャッシュ。「更新」で捨てる）
+  const tagIndex = createTagIndex({ drive, vault, store: storage }); // §15.2 全ノートのタグ（差分だけ読む）
   let root = null;
   let mode = 'edit';
   let previewTimer = null;
@@ -152,6 +155,7 @@ async function startMain(drive) {
       renderNow();
     },
     onOpenNote: (entry, opts) => openFile(entry, opts),
+    onOpenTag: (name) => showTagInSidebar(name),
   });
 
   // ---- エディタ ----
@@ -164,7 +168,10 @@ async function startMain(drive) {
     fileInput: $('image-input'),
     drive,
     onToggleMode: () => setMode(mode === 'edit' ? 'preview' : 'edit'),
-    onChange: scheduleRender,
+    onChange() {
+      scheduleRender();
+      scheduleLiveTags();
+    },
     onFolderChanged: (folderId) => tree.refreshFolder(folderId),
     getImages: () => images,
     getCompletion: () => completion,
@@ -176,7 +183,21 @@ async function startMain(drive) {
       el.preview.replaceChildren();
     },
   });
-  completion = createLinkCompletion({ textarea: el.textarea, vault, replaceRange: editor.api.replaceRange });
+  completion = createCompletion({
+    textarea: el.textarea,
+    sources: [linkSource(vault), tagSource(tagIndex, () => (editor.getDoc() ? editor.getDoc().id : null))],
+    replaceRange: editor.api.replaceRange,
+  });
+
+  // 開いているノートのタグを編集中の本文から取り直す（§15.2。保存は待たない）
+  let liveTagTimer = null;
+  function scheduleLiveTags() {
+    clearTimeout(liveTagTimer);
+    liveTagTimer = setTimeout(() => {
+      const d = editor.getDoc();
+      if (d) tagIndex.setLive(d.id, editor.getText());
+    }, 1500);
+  }
 
   // .obsidian/app.json（§12.5）。デイリーノートの設定と同じく最初の利用時に1回読み、キャッシュする（ルート変更・更新で捨てる）
   let vaultApp; // undefined: 未読み込み / null: app.json なし
@@ -218,6 +239,8 @@ async function startMain(drive) {
     drive,
     meta,
     onOpen: (entry) => openFile(entry),
+    onTagSearch: (name) => showTagInSidebar(name),
+    onTextSearch: () => setSideTab('files'),
     onVaultChange(change) {
       if (change.type === 'add') vault.add(change.file);
       else if (change.type === 'rename') vault.rename(change.id, change.name);
@@ -242,6 +265,37 @@ async function startMain(drive) {
     },
   });
 
+  // ---- サイドバーの「ファイル / タグ」（§15.4） ----
+  const tagPanel = createTagPanel({
+    el: $('tags'),
+    tagIndex,
+    vault,
+    onOpen: (entry) => openFile(entry),
+    rootName: () => (root ? root.name : ''),
+  });
+  const sideTabs = { files: $('tab-files'), tags: $('tab-tags') };
+  function setSideTab(name) {
+    for (const [k, b] of Object.entries(sideTabs)) {
+      b.setAttribute('aria-selected', String(k === name));
+      b.classList.toggle('active', k === name);
+    }
+    $('files-pane').hidden = name !== 'files';
+    tagPanel.setVisible(name === 'tags');
+  }
+  sideTabs.files.addEventListener('click', () => setSideTab('files'));
+  sideTabs.tags.addEventListener('click', () => {
+    if (sideTabs.tags.classList.contains('active')) tagPanel.reset(); // もう一度押すとタグ一覧の先頭に戻る
+    setSideTab('tags');
+  });
+  setSideTab('files');
+
+  /** タグのノート一覧をサイドバーに出す（iPhone ではドロワーを開く） */
+  function showTagInSidebar(name) {
+    setSideTab('tags');
+    tagPanel.showTag(name);
+    setSidebar(true);
+  }
+
   // ---- ノートを開く / 閉じる ----
   function showDocName(name) {
     el.docName.textContent = name ? name.replace(/\.md$/i, '') : 'ノートを選択してください';
@@ -254,6 +308,7 @@ async function startMain(drive) {
     storage.set('lastFileId', d.id);
     showDocName(d.name);
     tree.setActive(d.id, d.parentId);
+    tagPanel.setActive(d.id);
     el.preview.scrollTop = 0;
     renderNow();
   }
@@ -459,6 +514,8 @@ async function startMain(drive) {
     vaultApp = undefined;
     outside.clear();
     vault.start(picked.id);
+    tagIndex.start(picked.id);
+    tagPanel.reset();
     if (!demo) storage.set('rootFolder', picked);
     meta.clear();
     if (!keepNote) await closeDoc();

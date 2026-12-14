@@ -38,11 +38,18 @@
           <button id="btn-new-folder" type="button" class="btn small">新規フォルダ</button>
           <button id="btn-reload" type="button" class="btn small" aria-label="再読み込み">更新</button>
         </div>
-        <input id="search" type="search" placeholder="検索（Enter）" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <input id="search" type="search" placeholder="検索（Enter）・#タグ" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <div class="side-tabs" role="tablist" aria-label="サイドバーの表示">
+          <button id="tab-files" type="button" role="tab" aria-selected="true">ファイル</button>
+          <button id="tab-tags" type="button" role="tab" aria-selected="false">タグ</button>
+        </div>
       </div>
       <div class="side-body">
-        <div id="tree"></div>
-        <div id="results" hidden></div>
+        <div id="files-pane">
+          <div id="tree"></div>
+          <div id="results" hidden></div>
+        </div>
+        <div id="tags" hidden></div>
       </div>
       <div class="side-foot">
         <button id="btn-settings" type="button" class="btn small" aria-label="設定">⚙ 設定</button>

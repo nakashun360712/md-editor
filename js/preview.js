@@ -1,8 +1,9 @@
-// プレビュー描画: marked → DOMPurify。チェックボックス操作・画像表示・[[リンク]]。
+// プレビュー描画: marked → DOMPurify。チェックボックス操作・画像表示・[[リンク]]・#タグ・frontmatter。
 import { marked } from 'https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.esm.js';
 import DOMPurify from 'https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.es.mjs';
 import { resolveRelativePath, collectTaskTexts, findTaskLines, formatDateTime } from './md-utils.js';
 import { parseLink, linkLabel, resolveLink, fileKind, headingMatches, outsideCandidateName, outsideMarkText } from './links.js';
+import { maskFrontmatter, findInlineTags } from './tags.js';
 import { toast, choiceDialog } from './ui.js';
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif|heic)$/i;
@@ -37,8 +38,9 @@ const TASK_DISABLED_NOTICE = 'このノートではプレビューのチェッ�
  * @param {object} o.meta createMetaCache の戻り値
  * @param {object} o.vault createVaultIndex の戻り値（[[リンク]] の解決に使う）
  * @param {object} [o.outside] createOutsideLookup の戻り値（vault の外にあるファイルの検索。§13。無ければ探さない）
+ * @param {(tagName: string) => void} [o.onOpenTag] #タグが押された（§15.3）
  */
-export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote, meta, vault, outside }) {
+export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote, meta, vault, outside, onOpenTag }) {
   const urlCache = new Map(); // キー -> Promise<objectURL>
   let renderSeq = 0;
   let taskLines = []; // data-md-task の番号 -> ソースの行番号
@@ -155,6 +157,90 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
       if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
       node.replaceWith(frag);
     }
+  }
+
+  // ---------- タグと frontmatter（§15.3） ----------
+  const INLINE_TAGS = new Set(['STRONG', 'EM', 'B', 'I', 'DEL', 'S', 'MARK', 'SPAN', 'SUB', 'SUP', 'U', 'SMALL', 'INS']);
+
+  /** テキストノードの直前が行頭か空白か（強調などの要素をまたいで見る） */
+  function boundaryBefore(node, root) {
+    let n = node;
+    while (!n.previousSibling) {
+      const p = n.parentElement;
+      if (!p || p === root || !INLINE_TAGS.has(p.tagName)) return true;
+      n = p;
+    }
+    const prev = n.previousSibling;
+    if (prev.nodeName === 'BR' || prev.nodeName === 'INPUT') return true;
+    const t = prev.textContent;
+    return t === '' || /\s$/.test(t);
+  }
+
+  function tagChip(name) {
+    const a = document.createElement('a');
+    a.href = '#';
+    a.className = 'tag';
+    a.dataset.tag = name;
+    a.textContent = `#${name}`;
+    return a;
+  }
+
+  /** テキストの #タグ を押せるタグに置き換える（code / pre / a の中は除く） */
+  function transformTags(root) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue.includes('#')) return NodeFilter.FILTER_REJECT;
+        for (let p = node.parentElement; p && p !== root; p = p.parentElement) {
+          if (['CODE', 'PRE', 'A'].includes(p.tagName)) return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    const nodes = [];
+    while (walker.nextNode()) nodes.push(walker.currentNode);
+    for (const node of nodes) {
+      const text = node.nodeValue;
+      const found = findInlineTags(text, boundaryBefore(node, root));
+      if (!found.length) continue;
+      const frag = document.createDocumentFragment();
+      let last = 0;
+      for (const t of found) {
+        if (t.index > last) frag.appendChild(document.createTextNode(text.slice(last, t.index)));
+        frag.appendChild(tagChip(t.name));
+        last = t.index + t.length;
+      }
+      if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+      node.replaceWith(frag);
+    }
+  }
+
+  /** frontmatter の「プロパティ」の表。tags の値は押せるタグ */
+  function propsBox(fm) {
+    const box = document.createElement('div');
+    box.className = 'fm-props';
+    for (const p of fm.props) {
+      const row = document.createElement('div');
+      row.className = 'fm-row';
+      const k = document.createElement('span');
+      k.className = 'fm-key';
+      k.textContent = p.key;
+      const v = document.createElement('span');
+      v.className = 'fm-val';
+      if (/^tags?$/i.test(p.key)) {
+        const names = fm.tags;
+        if (names.length) names.forEach((n) => v.append(tagChip(n), ' '));
+        else v.textContent = p.values.join(', ');
+      } else {
+        v.textContent = p.values.join(', ');
+      }
+      if (!v.textContent.trim()) {
+        v.textContent = '（空）';
+        v.classList.add('fm-empty');
+      }
+      row.append(k, v);
+      box.appendChild(row);
+    }
+    return box;
   }
 
   /** `![[x.pdf]]` のカード：「開く」（Drive のビューア）と「ここに表示」（iframe の開閉。最初は閉じている） */
@@ -464,10 +550,12 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     const seq = ++renderSeq;
     const scroll = el.scrollTop;
     const src = source || '';
+    // frontmatter は Markdown として描かず、行数を変えずに空行にする（タスク行の対応づけがずれないように）
+    const { body, fm } = maskFrontmatter(src);
     // トークンからタスクを集め、ソースの行に対応づける。対応づけられなければチェックボックスは全部無効
-    const tokens = marked.lexer(src);
+    const tokens = marked.lexer(body);
     const texts = collectTaskTexts(tokens);
-    const lines = findTaskLines(src, texts);
+    const lines = findTaskLines(body, texts);
     currentNonce = Math.random().toString(36).slice(2);
     renderNonce = currentNonce;
     taskSeq = 0;
@@ -478,8 +566,10 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     taskSource = src;
     el.innerHTML = DOMPurify.sanitize(html, SANITIZE_OPTIONS);
     transformWikiSyntax(el);
+    transformTags(el);
     finishTasks(el);
     finishLinks(el);
+    if (fm && fm.props.length) el.prepend(propsBox(fm));
     if (!tasksEnabled && (texts.length || rendered)) {
       const note = document.createElement('div');
       note.className = 'preview-notice';
@@ -561,6 +651,12 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
   }
 
   el.addEventListener('click', (e) => {
+    const tag = e.target.closest && e.target.closest('a.tag');
+    if (tag && el.contains(tag)) {
+      e.preventDefault();
+      if (onOpenTag) onOpenTag(tag.dataset.tag);
+      return;
+    }
     const wiki = e.target.closest && e.target.closest('a.wikilink');
     if (wiki && el.contains(wiki)) {
       const state = wiki.dataset.state;

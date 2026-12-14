@@ -184,9 +184,22 @@ Obsidian 形式（attachments から探す）:
 ![[sample.png|200]]
 
 標準形式（相対パス）は [[研究メモ]] を参照。
+
+## タグ
+
+本文の #デモ や入れ子の #研究/実験 はタグになります。押すとサイドバーに、そのタグの付いたノートの一覧が出ます。
+編集画面で \`#\` に続けて1文字入力すると、既存のタグが候補に出ます。
+
+タグにならないもの: \`#コードの中\`、[[研究メモ#TODO]]、#123
 `);
 
-note('demo-research-note', '研究メモ.md', 'demo-research', `# 研究メモ
+note('demo-research-note', '研究メモ.md', 'demo-research', `---
+tags:
+  - 研究
+  - 研究/実験
+status: 進行中
+---
+# 研究メモ
 
 相対パスの画像（同じフォルダの attachments）:
 
@@ -209,7 +222,7 @@ note('demo-research-note', '研究メモ.md', 'demo-research', `# 研究メモ
 戻る: [[はじめに]]
 `);
 
-note('demo-daily-note', '2026-12-07.md', 'demo-daily', `# 2026-12-07
+note('demo-daily-note', '2026-12-07.md', 'demo-daily', `# 2026-12-07 #日記
 
 - [ ] 買い物
 - [ ] メール返信

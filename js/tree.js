@@ -1,6 +1,7 @@
 // サイドバーのフォルダツリー・検索・新規作成・名前変更・削除。
 import { FOLDER_MIME, isVisibleEntry } from './md-utils.js';
 import { promptText, confirmDialog, choiceDialog, toast } from './ui.js';
+import { parseTagQuery } from './tags.js';
 
 const MAX_DEPTH = 20;
 
@@ -79,8 +80,10 @@ function h(tag, className, text) {
  * @param {(entry) => void} o.onDeleted
  * @param {(change: {type: 'add', file: object} | {type: 'rename', id: string, name: string} | {type: 'remove', id: string} | {type: 'reload'}) => void} [o.onVaultChange]
  *   ツリーの操作で作成・名前変更・削除・再読み込みがあった（vault の索引の更新用）
+ * @param {(tagName: string) => void} [o.onTagSearch] 検索欄に `#タグ` / `tag:タグ` が入力された（§15.4）
+ * @param {() => void} [o.onTextSearch] 全文検索を始める（タグ表示中ならファイル表示に戻す）
  */
-export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, onOpen, onRenamed, onDeleted, onVaultChange }) {
+export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, onOpen, onRenamed, onDeleted, onVaultChange, onTagSearch, onTextSearch }) {
   const vaultChanged = (change) => {
     if (onVaultChange) onVaultChange(change);
   };
@@ -361,8 +364,14 @@ export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, 
     if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
     e.preventDefault();
     const q = searchEl.value.trim();
-    if (q) runSearch(q);
-    else clearSearch();
+    const tag = onTagSearch ? parseTagQuery(q) : null;
+    if (tag) {
+      clearSearch();
+      onTagSearch(tag);
+    } else if (q) {
+      if (onTextSearch) onTextSearch();
+      runSearch(q);
+    } else clearSearch();
   });
   searchEl.addEventListener('input', () => {
     if (!searchEl.value.trim()) clearSearch();

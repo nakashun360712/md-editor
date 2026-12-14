@@ -6,6 +6,9 @@ const CONCURRENCY = 6;
 const READY_TIMEOUT_MS = 20000;
 const STALE_MS = 10 * 60 * 1000;
 
+/** 本文の版（タグの索引の差分読み込み用。§15.2）。headRevisionId が無ければ modifiedTime */
+const revOf = (f) => f.headRevisionId || f.modifiedTime || null;
+
 /** 中に入らないフォルダ（`.obsidian` を含む `.` 始まりと `.trash`） */
 export const isSkippedFolder = (name) => name.startsWith('.') || name === '.trash';
 
@@ -17,7 +20,7 @@ export const isSkippedFolder = (name) => name.startsWith('.') || name === '.tras
 export function createVaultIndex({ drive, concurrency = CONCURRENCY }) {
   const limit = Math.max(1, Math.min(CONCURRENCY, concurrency));
   let rootId = null;
-  let entries = new Map(); // id -> {id, name, mimeType, parentId, path}
+  let entries = new Map(); // id -> {id, name, mimeType, parentId, path, rev}
   let index = null; // makeIndex の結果（未完成なら null）。更新のたびに作り直す
   let dirty = false;
   let status = 'idle'; // 'idle' | 'building' | 'ready' | 'error'
@@ -61,7 +64,7 @@ export function createVaultIndex({ drive, concurrency = CONCURRENCY }) {
                   const isFolder = c.mimeType === FOLDER_MIME;
                   if (isFolder && isSkippedFolder(c.name)) continue;
                   const path = dir.path ? `${dir.path}/${c.name}` : c.name;
-                  next.set(c.id, { id: c.id, name: c.name, mimeType: c.mimeType, parentId: dir.id, path });
+                  next.set(c.id, { id: c.id, name: c.name, mimeType: c.mimeType, parentId: dir.id, path, rev: revOf(c) });
                   if (isFolder) queue.push({ id: c.id, path });
                 }
               },
@@ -185,7 +188,7 @@ export function createVaultIndex({ drive, concurrency = CONCURRENCY }) {
       if (parentId !== rootId && !entries.has(parentId)) return; // 索引の対象外の場所
       const parent = parentId === rootId ? null : entries.get(parentId);
       const path = parent ? `${parent.path}/${file.name}` : file.name;
-      entries.set(file.id, { id: file.id, name: file.name, mimeType: file.mimeType, parentId, path });
+      entries.set(file.id, { id: file.id, name: file.name, mimeType: file.mimeType, parentId, path, rev: revOf(file) });
       dirty = true;
       emit();
     },

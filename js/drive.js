@@ -98,9 +98,12 @@ export async function readBlob(id) {
   return res.blob();
 }
 
-/** keepalive: true はページを閉じる直前の最終保存用（ブラウザ側の上限は約 64KB。呼び出し側で本文サイズを確認する） */
-export async function updateText(id, text, { keepalive = false } = {}) {
-  const init = { method: 'PATCH', headers: { 'Content-Type': 'text/markdown; charset=UTF-8' }, body: text };
+/**
+ * keepalive: true はページを閉じる直前の最終保存用（ブラウザ側の上限は約 64KB。呼び出し側で本文サイズを確認する）
+ * mimeType: ノート以外のテキスト（`.obsidian/bookmarks.json` など）を書くとき
+ */
+export async function updateText(id, text, { keepalive = false, mimeType = 'text/markdown' } = {}) {
+  const init = { method: 'PATCH', headers: { 'Content-Type': `${mimeType}; charset=UTF-8` }, body: text };
   if (keepalive) init.keepalive = true;
   const res = await request(
     `${UPLOAD}/files/${encodeURIComponent(id)}?uploadType=media&fields=${META_FIELDS}`,
@@ -126,8 +129,8 @@ async function multipartCreate(parentId, name, mimeType, content) {
   return res.json();
 }
 
-export function createText(parentId, name, text) {
-  return multipartCreate(parentId, name, 'text/markdown', text);
+export function createText(parentId, name, text, mimeType = 'text/markdown') {
+  return multipartCreate(parentId, name, mimeType, text);
 }
 
 export async function createFolder(parentId, name) {

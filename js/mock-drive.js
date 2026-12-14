@@ -115,6 +115,23 @@ function minimalPdf() {
   return new Blob([out], { type: 'application/pdf' });
 }
 add({ id: 'demo-app-json', name: 'app.json', mimeType: 'application/json', parent: 'demo-hidden', content: JSON.stringify({ attachmentFolderPath: '/attachments' }, null, 2) });
+// ピン留め（§16。Obsidian のブックマークと同じ形式。グループの中のノートも一覧に出る）
+add({
+  id: 'demo-bookmarks-json',
+  name: 'bookmarks.json',
+  mimeType: 'application/json',
+  parent: 'demo-hidden',
+  content: JSON.stringify(
+    {
+      items: [
+        { type: 'file', ctime: 1765000000000, path: 'はじめに.md' },
+        { type: 'group', ctime: 1765000000001, title: '研究', items: [{ type: 'file', ctime: 1765000000002, path: '研究/研究メモ.md' }] },
+      ],
+    },
+    null,
+    2,
+  ),
+});
 add({ id: 'demo-pdf-sample', name: 'サンプル資料.pdf', mimeType: 'application/pdf', parent: 'demo-att', content: minimalPdf() });
 note('demo-common-research', '共通メモ.md', 'demo-research', `# 共通メモ（研究フォルダ）
 
@@ -413,18 +430,19 @@ export async function readBlob(id) {
   return n.content instanceof Blob ? n.content : new Blob([n.content || ''], { type: n.mimeType });
 }
 
-export async function updateText(id, text, { keepalive = false } = {}) {
+export async function updateText(id, text, { keepalive = false, mimeType } = {}) {
   void keepalive;
+  void mimeType;
   await delay();
   const n = get(id, { allowTrashed: true }); // 本物の Drive もゴミ箱のファイルへ書けてしまうので、モックも同じにする
   setContent(n, text);
   return meta(n);
 }
 
-export async function createText(parentId, name, text) {
+export async function createText(parentId, name, text, mimeType = 'text/markdown') {
   await delay();
   get(parentId);
-  return meta(add({ name, mimeType: 'text/markdown', parent: parentId, content: text }));
+  return meta(add({ name, mimeType, parent: parentId, content: text }));
 }
 
 export async function createFolder(parentId, name) {

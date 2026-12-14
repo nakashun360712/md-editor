@@ -71,6 +71,7 @@ function h(tag, className, text) {
  * @param {object} o
  * @param {HTMLElement} o.treeEl ツリー表示領域
  * @param {HTMLElement} o.resultsEl 検索結果表示領域
+ * @param {HTMLElement} [o.browseEl] 検索中に隠す領域（ツリーとピン留め欄。省略時は treeEl）
  * @param {HTMLInputElement} o.searchEl
  * @param {object} o.buttons {newNote, newFolder, reload}
  * @param {object} o.drive
@@ -78,12 +79,13 @@ function h(tag, className, text) {
  * @param {(entry) => void} o.onOpen ノートを開く
  * @param {(entry) => void} o.onRenamed
  * @param {(entry) => void} o.onDeleted
- * @param {(change: {type: 'add', file: object} | {type: 'rename', id: string, name: string} | {type: 'remove', id: string} | {type: 'reload'}) => void} [o.onVaultChange]
- *   ツリーの操作で作成・名前変更・削除・再読み込みがあった（vault の索引の更新用）
+ * @param {(change: {type: 'add', file: object} | {type: 'rename', id: string, name: string, oldName: string, parentId: string, isFolder: boolean} | {type: 'remove', id: string, name: string, parentId: string, isFolder: boolean} | {type: 'reload'}) => void} [o.onVaultChange]
+ *   ツリーの操作で作成・名前変更・削除・再読み込みがあった（vault の索引とピン留めの更新用）
+ * @param {(entry, parentId: string) => Promise<{label: string, run: () => void}[]>} [o.menuItems] 「…」メニューに足す項目（ノートのピン留めなど）
  * @param {(tagName: string) => void} [o.onTagSearch] 検索欄に `#タグ` / `tag:タグ` が入力された（§15.4）
  * @param {() => void} [o.onTextSearch] 全文検索を始める（タグ表示中ならファイル表示に戻す）
  */
-export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, onOpen, onRenamed, onDeleted, onVaultChange, onTagSearch, onTextSearch }) {
+export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, buttons, drive, meta, onOpen, onRenamed, onDeleted, onVaultChange, onTagSearch, onTextSearch, menuItems }) {
   const vaultChanged = (change) => {
     if (onVaultChange) onVaultChange(change);
   };
@@ -181,15 +183,25 @@ export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, 
   }
 
   async function openMenu(entry, parentId) {
+    let extra = [];
+    if (menuItems) {
+      try {
+        extra = await menuItems(entry, parentId);
+      } catch {
+        extra = [];
+      }
+    }
     const choice = await choiceDialog({
       title: entry.name,
       choices: [
+        ...extra.map((x, i) => ({ label: x.label, value: `extra:${i}` })),
         { label: '名前を変更', value: 'rename' },
         { label: '削除（ゴミ箱へ）', value: 'delete', variant: 'danger' },
       ],
     });
     if (choice === 'rename') await renameEntry(entry, parentId);
     if (choice === 'delete') await deleteEntry(entry, parentId);
+    if (choice && choice.startsWith('extra:')) extra[Number(choice.slice(6))].run();
   }
 
   async function checkDuplicate(parentId, name, isFolder, selfId) {
@@ -213,7 +225,7 @@ export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, 
     try {
       const updated = await drive.rename(entry.id, newName);
       meta.invalidate(entry.id);
-      vaultChanged({ type: 'rename', id: entry.id, name: newName });
+      vaultChanged({ type: 'rename', id: entry.id, name: newName, oldName: entry.name, parentId, isFolder });
       await loadFolder(parentId, true);
       render();
       onRenamed({ ...entry, ...updated, name: newName });
@@ -236,7 +248,7 @@ export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, 
       children.delete(entry.id);
       expanded.delete(entry.id);
       meta.invalidate(entry.id);
-      vaultChanged({ type: 'remove', id: entry.id });
+      vaultChanged({ type: 'remove', id: entry.id, name: entry.name, parentId, isFolder });
       if (targetFolderId === entry.id) targetFolderId = root.id;
       await loadFolder(parentId, true);
       render();
@@ -321,7 +333,7 @@ export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, 
   // ---- 検索 ----
   async function runSearch(text) {
     resultsEl.hidden = false;
-    treeEl.hidden = true;
+    browseEl.hidden = true;
     resultsEl.replaceChildren(h('p', 'tree-loading', '検索中…'));
     try {
       const found = (await drive.search(text)).filter(isVisibleEntry);
@@ -356,7 +368,7 @@ export function createTree({ treeEl, resultsEl, searchEl, buttons, drive, meta, 
 
   function clearSearch() {
     resultsEl.hidden = true;
-    treeEl.hidden = false;
+    browseEl.hidden = false;
     resultsEl.replaceChildren();
   }
 

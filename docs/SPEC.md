@@ -40,7 +40,10 @@ js/merge.js           … 行単位の差分・三方向マージ・カーソル
 js/tags.js            … タグと frontmatter の解析・補完の並べ替え（純粋関数。§15）
 js/tag-index.js       … 全ノートのタグの索引（差分読み込みと localStorage のキャッシュ。§15.2）
 js/tag-panel.js       … サイドバーのタグ一覧（§15.4）
-tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs, tests/merge.test.mjs, tests/tags.test.mjs, tests/tag-index.test.mjs, tests/outside.test.mjs, tests/drive-api.test.mjs, tests/mock-drive.test.mjs … `node --test tests/*.test.mjs` で実行
+js/bookmarks.js       … `.obsidian/bookmarks.json` の解析と変更（純粋関数。§16.1）
+js/pins.js            … ピン留めの読み込みと Drive への書き込み（§16.2）
+js/pin-panel.js       … サイドバーのピン留め欄（§16.3）
+tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs, tests/merge.test.mjs, tests/tags.test.mjs, tests/tag-index.test.mjs, tests/bookmarks.test.mjs, tests/pins.test.mjs, tests/outside.test.mjs, tests/drive-api.test.mjs, tests/mock-drive.test.mjs … `node --test tests/*.test.mjs` で実行
 docs/SETUP.md         … Google Cloud と GitHub Pages の設定手順（日本語、ユーザー向け）
 ```
 
@@ -419,3 +422,34 @@ Obsidian と同じ書き方のタグを扱う。本文の `#タグ` と、frontm
 
 ### 15.7 デモモード
 デモのノートに、本文のタグ（入れ子を含む）と frontmatter の tags を付ける。
+
+## 16. ピン留め（v1.5）
+
+よく使うノートをサイドバーの上に固定する。保存先は Obsidian のブックマーク（コアプラグイン「Bookmarks」）と同じ `.obsidian/bookmarks.json` なので、Mac と iPhone で同じピンが見え、Obsidian で付けたブックマークとも共有される。ピン留めできるのはノート（`.md`）だけ。
+
+### 16.1 形式（js/bookmarks.js、純粋関数、テスト必須）
+- `{"items": [...]}`。項目は `{"type": "file", "ctime": ミリ秒, "path": "フォルダ/ノート.md", "subpath"?: "#見出し", "title"?: "表示名"}`、`{"type": "group", "title", "items": [...]}` など。パスはルートからの相対パス（先頭の `/` なし）。
+- 一覧に出すのは `type: "file"` で `.md` のもの。グループの中も順にたどって平らにする（グループの名前は出さない）。同じノート・同じ見出しは最初の1つだけ。
+- `subpath` が `#見出し` なら「ノート名 › 見出し」と表示し、開くとその見出しへ移動する（`#^ブロック` はノートを開くだけ）。`title` があればそれを表示名にする。
+- このアプリが変えるのは `type: "file"` の項目だけ。グループ・フォルダ・検索・URL などの項目と未知のキーはそのまま残す。字下げは2スペース（Obsidian と同じ）。
+- パスの比較は大文字小文字を区別せず、NFC に正規化する。
+- ピン留めは末尾に `{type: "file", ctime, path}` を足す。外すときはグループの中も含めて同じノート（見出しなし）の項目をすべて消す。空になったグループは残す。
+
+### 16.2 読み込みと書き込み（js/pins.js）
+- ルートが決まったとき・サイドバーの「更新」・フォーカスが戻ったとき（前に読んでから1分以上経っていれば）に `.obsidian/bookmarks.json` を読む。無ければ空。
+- 変更は画面に先に反映し、Drive への書き込みは順番に行う。**書く前に毎回 Drive から読み直し**、その内容に変更を当てて書く（ほかの端末や Obsidian での変更を消さないため）。`.obsidian` フォルダやファイルが無ければ作る（`application/json`）。
+- 書き込みに失敗したらトーストを出し、Drive の内容を読み直して画面を戻す。
+- JSON として壊れているときは書き換えない（ピン留め欄に「形式が正しくありません」と出し、ピン留めの操作もできなくする）。
+- アプリ内でノート・フォルダの名前を変えたらパスを直し、ゴミ箱に入れたらそのピン留め（フォルダなら中のノートのものも）を外す。どちらもピン留めに関係しなければ Drive には触らない。
+
+### 16.3 画面
+- サイドバーの「ファイル」表示で、ツリーの上に「ピン留め（件数）」欄を出す（無ければ出さない）。見出しを押すと開閉（状態は localStorage）。各行はピンのアイコンとノート名。押すと開く。開いているノートを強調する。
+- 行の「✕」でピン留めを外す（マウスのある端末ではホバー時だけ表示、iPhone では常に表示）。vault の索引にないノートは取り消し線で表示し、押すと「見つかりません」。
+- 検索結果を表示している間は、ツリーと一緒に隠す。
+- ピン留め・解除の入口：上部バーの 📌 ボタン（開いているノート。ピン留め中は濃く表示）と、ツリーのノートの「…」メニューの「ピン留め」/「ピン留めを外す」。
+
+### 16.4 範囲外
+フォルダ・検索・見出しのピン留めをこのアプリから付けること、並べ替え、グループの作成・表示。
+
+### 16.5 デモモード
+デモの `.obsidian/bookmarks.json` に、はじめに.md と（グループの中の）研究/研究メモ.md を入れておく。

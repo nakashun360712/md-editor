@@ -459,7 +459,11 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     });
   }
 
-  /** ソースを描画する。スクロール位置は保つ */
+  /**
+   * ソースを描画する。スクロール位置は保つ。
+   * 描画は同期的に行う。戻り値の Promise は、画像と [[リンク]] の解決（vault 外の検索を含む）が終わると、
+   * 「その描画がまだ最新か」（seq === renderSeq）の真偽値で解決する。解決処理が失敗しても reject しない
+   */
   function render(source) {
     const seq = ++renderSeq;
     const scroll = el.scrollTop;
@@ -487,8 +491,8 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
       el.prepend(note);
     }
     el.scrollTop = scroll;
-    resolveImages(el, seq);
-    resolveWiki(el, seq);
+    const settle = (p) => p.catch(() => {});
+    return Promise.all([settle(resolveImages(el, seq)), settle(resolveWiki(el, seq))]).then(() => seq === renderSeq);
   }
 
   /** 索引が使えないときの旧方式（同じフォルダ → ドライブ全体から同名を探してルート配下のもの） */

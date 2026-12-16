@@ -10,6 +10,7 @@ import { createOutsideLookup } from './outside.js';
 import { createLinkCompletion } from './link-completion.js';
 import { attachmentPlan, findHeadingLine } from './links.js';
 import { toggleTaskOnLine } from './md-utils.js';
+import { pdfTitle, waitForImages, printPage } from './print.js';
 import { promptText, choiceDialog, pickFolderDialog, formDialog, toast } from './ui.js';
 import { DAILY_DEFAULTS, resolveDailySettings, readVaultDailyConfig, ensureDailyNote } from './daily.js';
 
@@ -30,6 +31,7 @@ const el = {
   status: $('save-status'),
   btnMode: $('btn-mode'),
   btnSplit: $('btn-split'),
+  btnPdf: $('btn-pdf'),
   btnDrawer: $('btn-drawer'),
   scrim: $('scrim'),
   preview: $('preview'),
@@ -423,6 +425,63 @@ async function startMain(drive) {
     if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.key.toLowerCase() !== 'd') return;
     e.preventDefault();
     openToday();
+  });
+
+  // ---- PDF 書き出し（§15。window.print() + 印刷用 CSS。印刷画面で「PDFに保存」を選んでもらう） ----
+  let pdfBusy = false;
+  async function exportPdf() {
+    if (pdfBusy) return;
+    const startDoc = editor.getDoc();
+    if (!startDoc) {
+      toast('ノートを開いてから書き出してください', { error: true });
+      return;
+    }
+    pdfBusy = true;
+    el.btnPdf.disabled = true;
+    clearTimeout(previewTimer);
+    const text = editor.getText();
+    // 準備が長引くときだけ知らせる
+    const slowTimer = setTimeout(() => toast('PDFを準備しています…'), 500);
+    try {
+      const changed = () => {
+        const d = editor.getDoc();
+        return !d || d.id !== startDoc.id || editor.getText() !== text;
+      };
+      const abort = () => toast('本文が変わったため中止しました。もう一度押してください', { error: true });
+      // 編集モードでも描画する（#preview は印刷 CSS で表示される）。画像と [[リンク]] の解決まで待つ
+      if (!(await preview.render(text))) return abort();
+      const imagesOk = await waitForImages(el.preview);
+      if (changed()) return abort();
+      if (!imagesOk) toast('読み込めていない画像があります');
+      clearTimeout(slowTimer);
+      // 準備に時間がかかるとユーザー操作の有効期間が切れ、Safari が自動印刷とみなしてブロックしうる。もう一度押してもらう
+      if (navigator.userActivation && !navigator.userActivation.isActive) {
+        const pick = await choiceDialog({
+          title: 'PDFの準備ができました',
+          message: '印刷画面で「PDFに保存」を選んでください。',
+          choices: [{ label: '印刷画面を開く', value: 'print', variant: 'primary' }],
+        });
+        if (pick !== 'print') return;
+      }
+      const opened = await printPage(pdfTitle(startDoc.name));
+      if (!opened) {
+        toast('印刷画面を開けませんでした。ホーム画面のアプリで開いている場合は、Safari で開いて試してください', { error: true, duration: 8000 });
+      }
+    } catch (e) {
+      toast(`PDFを書き出せませんでした: ${e.message}`, { error: true });
+    } finally {
+      clearTimeout(slowTimer);
+      pdfBusy = false;
+      el.btnPdf.disabled = false;
+    }
+  }
+  el.btnPdf.addEventListener('click', exportPdf);
+  // Cmd/Ctrl+P はノートが開いているときだけ奪う（textarea にフォーカスがあっても効く）。開いていなければブラウザの印刷に任せる
+  document.addEventListener('keydown', (e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'p') return;
+    if (!editor.getDoc()) return;
+    e.preventDefault();
+    exportPdf();
   });
 
   async function editDailySettings() {

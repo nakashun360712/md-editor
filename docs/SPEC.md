@@ -37,7 +37,8 @@ js/vault-index.js     … vault 全体の索引と .obsidian/app.json の読み�
 js/link-completion.js … エディタの `[[` 補完ポップアップ（§12.4）
 js/outside.js         … vault の外にあるファイルの検索とセッションキャッシュ（§13）
 js/merge.js           … 行単位の差分・三方向マージ・カーソル位置の移動（純粋関数。§14）
-tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs, tests/merge.test.mjs, tests/outside.test.mjs, tests/drive-api.test.mjs, tests/mock-drive.test.mjs … `node --test tests/*.test.mjs` で実行
+js/print.js           … PDF 書き出し（印刷）の補助：保存名の決定・画像の読み込み待ち・print の呼び出し（§15）
+tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs, tests/merge.test.mjs, tests/outside.test.mjs, tests/print.test.mjs, tests/drive-api.test.mjs, tests/mock-drive.test.mjs … `node --test tests/*.test.mjs` で実行
 docs/SETUP.md         … Google Cloud と GitHub Pages の設定手順（日本語、ユーザー向け）
 ```
 
@@ -372,3 +373,31 @@ Mac の自動処理（カレンダー取得など）が、アプリで編集中�
 ### 14.4 mock-drive
 - `window.__mockDrive.touch(fileId)` は今は末尾に追記する。これに加え、`window.__mockDrive.editExternally(fileId, (text) => newText)` で任意の外部変更を模擬できるようにする。
 - 版の履歴を持ち、`readRevisionText` に対応する。
+
+## 15. PDF 書き出し（v1.4）
+
+開いているノートを PDF にする。**`window.print()` と印刷用 CSS を使い、ユーザーが印刷画面で「PDFに保存」を選ぶ。** ライブラリを足さずに済み、Mac の Chrome / Safari と iOS Safari のどれでも同じ方式で動くため、この方式にした。
+
+### 15.1 ボタンとショートカット
+- 上部バーの `#btn-split` の直前に「PDF」ボタン（`#btn-pdf`）。幅 768px 以上では常に表示。767.98px 以下では上部バーが狭いため、プレビュー表示（`#main[data-mode="preview"]`）のときだけ表示する。
+- Cmd/Ctrl+P（shift / alt なし）。ノートが開いているときだけ `preventDefault` して同じ処理を呼ぶ（textarea にフォーカスがあっても効く）。開いていなければブラウザの印刷に任せる。
+- ノートが開いていないときにボタンを押したら、トーストで知らせる。
+
+### 15.2 準備の流れ（`exportPdf`、js/app.js）
+1. 実行中（`pdfBusy`）なら何もしない。ボタンは実行中 disabled にする。
+2. 保留中のプレビュー描画を止め、本文を取る。準備が 500ms を超えたらトースト「PDFを準備しています…」。
+3. `preview.render(text)` を待つ。`render` は画像と [[リンク]] の解決（vault 外の検索を含む）が終わると、「その描画がまだ最新か」の真偽値で解決する Promise を返す（描画自体は同期的。失敗しても reject しない）。false なら中止する。続けて `waitForImages`（既定15秒）で画像の読み込みを待つ。待つ間にノートや本文が変わったときも中止する。画像が時間切れなら、トーストで知らせて続行する。編集モードでもモードは切り替えない（`#preview` は画面上は非表示のまま、印刷 CSS で表示する）。
+4. `navigator.userActivation.isActive` が false（準備が長引き、Safari が自動印刷とみなしてブロックしうる）なら、「印刷画面を開く」ボタンだけのモーダルを挟み、押された操作から印刷する。
+5. `printPage(pdfTitle(ノート名))`。`document.title` をノート名（`.md` と禁止文字を除く）にして `window.print()` を同期的に呼ぶ（保存時のファイル名になる）。タイトルは afterprint では戻さず（iOS では afterprint がダイアログを閉じる前に発火する）、印刷のあと最初の pointerdown / keydown で戻す。`beforeprint` が発火しない（print が無い・例外・2秒）ときは false を返し、案内のトーストを出す。
+
+### 15.3 印刷用 CSS（css/style.css 末尾）
+- `@page { size: A4; margin: 18mm 16mm; }`。
+- `@media print` で、`:root` の色変数をライトの値に上書きして白地に黒字にする（端末がダークモードでも）。
+- `#preview` 以外の画面部品を隠し、html / body / #app / #main / #panes / #preview を block・高さ自動・overflow 可視・static にして複数ページに続くようにする。文字は 11pt、行間 1.7。
+- 改ページ：見出しの直後で切らない。画像・表の行・PDF カードは途中で切らない。表の見出し行は各ページで繰り返す。
+- pre は折り返す。画像は幅 100%・高さ 240mm まで。背景色は `print-color-adjust: exact` で残す。
+- 操作用の部品（PDF カードのボタンと iframe、タスク無効の注意書き、vault 外のマーク）は印刷しない。
+
+### 15.4 未確認のこと・範囲外
+- **iOS のホーム画面アプリ（スタンドアロン）で印刷画面が開くかは未確認。** 開かない場合は、トーストで「Safari で開いて試してください」と案内する。
+- 範囲外：PDF を Drive に直接保存すること。

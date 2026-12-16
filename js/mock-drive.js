@@ -115,6 +115,23 @@ function minimalPdf() {
   return new Blob([out], { type: 'application/pdf' });
 }
 add({ id: 'demo-app-json', name: 'app.json', mimeType: 'application/json', parent: 'demo-hidden', content: JSON.stringify({ attachmentFolderPath: '/attachments' }, null, 2) });
+// ピン留め（§16。Obsidian のブックマークと同じ形式。グループの中のノートも一覧に出る）
+add({
+  id: 'demo-bookmarks-json',
+  name: 'bookmarks.json',
+  mimeType: 'application/json',
+  parent: 'demo-hidden',
+  content: JSON.stringify(
+    {
+      items: [
+        { type: 'file', ctime: 1765000000000, path: 'はじめに.md' },
+        { type: 'group', ctime: 1765000000001, title: '研究', items: [{ type: 'file', ctime: 1765000000002, path: '研究/研究メモ.md' }] },
+      ],
+    },
+    null,
+    2,
+  ),
+});
 add({ id: 'demo-pdf-sample', name: 'サンプル資料.pdf', mimeType: 'application/pdf', parent: 'demo-att', content: minimalPdf() });
 note('demo-common-research', '共通メモ.md', 'demo-research', `# 共通メモ（研究フォルダ）
 
@@ -184,9 +201,22 @@ Obsidian 形式（attachments から探す）:
 ![[sample.png|200]]
 
 標準形式（相対パス）は [[研究メモ]] を参照。
+
+## タグ
+
+本文の #デモ や入れ子の #研究/実験 はタグになります。押すとサイドバーに、そのタグの付いたノートの一覧が出ます。
+編集画面で \`#\` に続けて1文字入力すると、既存のタグが候補に出ます。
+
+タグにならないもの: \`#コードの中\`、[[研究メモ#TODO]]、#123
 `);
 
-note('demo-research-note', '研究メモ.md', 'demo-research', `# 研究メモ
+note('demo-research-note', '研究メモ.md', 'demo-research', `---
+tags:
+  - 研究
+  - 研究/実験
+status: 進行中
+---
+# 研究メモ
 
 相対パスの画像（同じフォルダの attachments）:
 
@@ -209,7 +239,7 @@ note('demo-research-note', '研究メモ.md', 'demo-research', `# 研究メモ
 戻る: [[はじめに]]
 `);
 
-note('demo-daily-note', '2026-12-07.md', 'demo-daily', `# 2026-12-07
+note('demo-daily-note', '2026-12-07.md', 'demo-daily', `# 2026-12-07 #日記
 
 - [ ] 買い物
 - [ ] メール返信
@@ -400,18 +430,19 @@ export async function readBlob(id) {
   return n.content instanceof Blob ? n.content : new Blob([n.content || ''], { type: n.mimeType });
 }
 
-export async function updateText(id, text, { keepalive = false } = {}) {
+export async function updateText(id, text, { keepalive = false, mimeType } = {}) {
   void keepalive;
+  void mimeType;
   await delay();
   const n = get(id, { allowTrashed: true }); // 本物の Drive もゴミ箱のファイルへ書けてしまうので、モックも同じにする
   setContent(n, text);
   return meta(n);
 }
 
-export async function createText(parentId, name, text) {
+export async function createText(parentId, name, text, mimeType = 'text/markdown') {
   await delay();
   get(parentId);
-  return meta(add({ name, mimeType: 'text/markdown', parent: parentId, content: text }));
+  return meta(add({ name, mimeType, parent: parentId, content: text }));
 }
 
 export async function createFolder(parentId, name) {

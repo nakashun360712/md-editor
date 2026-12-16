@@ -1,14 +1,72 @@
-// エディタの `[[` 入力補完ポップアップ（§12.4）。候補の絞り込み・並べ替えは links.js（純粋関数）。
+// エディタの入力補完ポップアップ。`[[` のリンク（§12.4）と `#` のタグ（§15.5）。
+// 候補の絞り込み・並べ替えは links.js / tags.js（純粋関数）。
 import { detectLinkTrigger, rankCompletions } from './links.js';
+import { detectTagTrigger, rankTagCompletions, tagWordEnd } from './tags.js';
+
+/**
+ * 補完の種類ごとの部品。
+ * @typedef {object} CompletionSource
+ * @property {string} key
+ * @property {(text: string, caret: number) => ({start: number, query: string} | null)} detect
+ * @property {(trigger) => ({label: string, dir: string}[] | null)} list 候補。索引が未完成なら null（「読み込み中…」）
+ * @property {(item, trigger, text: string, end: number) => {start: number, end: number, text: string, caret: number}} apply
+ * @property {(fn: () => void) => void} onChange 索引が変わったとき
+ */
+
+/** `[[` のリンク（§12.4） */
+export function linkSource(vault) {
+  return {
+    key: 'link',
+    detect: detectLinkTrigger,
+    list(t) {
+      const index = vault.get();
+      return index ? rankCompletions(index, t.query) : null;
+    },
+    apply(it, t, text, end) {
+      const hasClose = text.slice(end, end + 2) === ']]'; // すでに ]] があれば重ねない
+      return { start: t.start, end, text: hasClose ? it.insert : `${it.insert}]]`, caret: t.start + it.insert.length + 2 };
+    },
+    onChange: (fn) => vault.onChange(fn),
+  };
+}
+
+/**
+ * `#` のタグ（§15.5）
+ * @param {object} tagIndex createTagIndex の戻り値
+ * @param {() => (string | null)} getDocId 開いているノートの id（入力中の文字列そのものを候補から除くため）
+ */
+export function tagSource(tagIndex, getDocId) {
+  return {
+    key: 'tag',
+    detect: detectTagTrigger,
+    list(t) {
+      const summary = tagIndex.summary();
+      const items = rankTagCompletions(summary, t.query, { excludeOnlyIn: getDocId() }).map((r) => ({
+        label: `#${r.name}`,
+        dir: `${r.count}件`,
+        insert: r.name,
+      }));
+      if (!items.length && tagIndex.getStatus().status !== 'ready' && !summary.size) return null;
+      return items;
+    },
+    apply(it, t, text, end) {
+      const wordEnd = tagWordEnd(text, end);
+      const next = text.charAt(wordEnd);
+      const pad = next === '' || /\s/.test(next) ? '' : ' '; // 直後が空白・行末でなければ空白を1つ
+      return { start: t.start, end: wordEnd, text: it.insert + pad, caret: t.start + it.insert.length + pad.length };
+    },
+    onChange: (fn) => tagIndex.onChange(fn),
+  };
+}
 
 /**
  * @param {object} o
  * @param {HTMLTextAreaElement} o.textarea
- * @param {object} o.vault createVaultIndex の戻り値
+ * @param {CompletionSource[]} o.sources 先に並べたものを優先する
  * @param {(start: number, end: number, text: string, caret: number) => void} o.replaceRange 本文の置き換え（undo を保つ）
  * @returns {{handleKey: (e: KeyboardEvent) => boolean, close: () => void, isOpen: () => boolean}}
  */
-export function createLinkCompletion({ textarea, vault, replaceRange }) {
+export function createCompletion({ textarea, sources, replaceRange }) {
   const popup = document.createElement('div');
   popup.id = 'link-popup';
   popup.setAttribute('role', 'listbox');
@@ -18,6 +76,7 @@ export function createLinkCompletion({ textarea, vault, replaceRange }) {
   let items = [];
   let sel = 0;
   let trigger = null;
+  let source = null;
   let shown = false; // 候補または「読み込み中…」を表示中
   let lastKey = '';
   let dismissed = ''; // Esc で閉じた `開始位置:クエリ`。同じ状態では開き直さない
@@ -29,6 +88,7 @@ export function createLinkCompletion({ textarea, vault, replaceRange }) {
     shown = false;
     items = [];
     trigger = null;
+    source = null;
     lastKey = '';
     popup.hidden = true;
     popup.replaceChildren();
@@ -129,30 +189,39 @@ export function createLinkCompletion({ textarea, vault, replaceRange }) {
       close();
       return;
     }
-    const t = detectLinkTrigger(textarea.value, textarea.selectionStart);
+    let t = null;
+    let src = null;
+    for (const s of sources) {
+      t = s.detect(textarea.value, textarea.selectionStart);
+      if (t) {
+        src = s;
+        break;
+      }
+    }
     if (!t) {
       dismissed = '';
       close();
       return;
     }
-    if (dismissed === `${t.start}:${t.query}`) return;
+    const key = `${src.key}:${t.start}:${t.query}`;
+    if (dismissed === key) return;
     dismissed = '';
-    const index = vault.get();
-    const key = `${t.start}:${t.query}:${index ? 'r' : 'l'}`;
     trigger = t;
+    source = src;
     if (key === lastKey && !force) {
       position();
       return;
     }
     lastKey = key;
-    if (!index) {
+    const list = src.list(t);
+    if (!list) {
       items = [];
       shown = true;
       render();
       position();
       return;
     }
-    items = rankCompletions(index, t.query);
+    items = list;
     if (!items.length) {
       close();
       return;
@@ -165,14 +234,16 @@ export function createLinkCompletion({ textarea, vault, replaceRange }) {
 
   function choose(i) {
     const it = items[i];
-    if (!it || !trigger) return;
-    const start = trigger.start;
-    const end = textarea.selectionEnd;
-    const hasClose = textarea.value.slice(end, end + 2) === ']]'; // すでに ]] があれば重ねない
-    const text = hasClose ? it.insert : `${it.insert}]]`;
-    const caret = start + it.insert.length + 2;
+    if (!it || !trigger || !source) return;
+    const src = source;
+    const r = src.apply(it, trigger, textarea.value, textarea.selectionEnd);
     close();
-    replaceRange(start, end, text, caret);
+    // 選んだ直後にカーソルがまだ候補の出る位置にある（行末の `#タグ` など）なら、打ち直すまで出さない。
+    // replaceRange の中で input が同期的に発火するので、置き換える前に決めておく
+    const v = textarea.value;
+    const after = src.detect(v.slice(0, r.start) + r.text + v.slice(r.end), r.caret);
+    if (after) dismissed = `${src.key}:${after.start}:${after.query}`;
+    replaceRange(r.start, r.end, r.text, r.caret);
   }
 
   /** エディタの keydown から最初に呼ぶ。処理したら true（エディタ側は何もしない） */
@@ -182,7 +253,7 @@ export function createLinkCompletion({ textarea, vault, replaceRange }) {
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
     if (e.key === 'Escape') {
       e.preventDefault();
-      if (trigger) dismissed = `${trigger.start}:${trigger.query}`;
+      if (trigger && source) dismissed = `${source.key}:${trigger.start}:${trigger.query}`;
       close();
       return true;
     }
@@ -228,9 +299,11 @@ export function createLinkCompletion({ textarea, vault, replaceRange }) {
     vv.addEventListener('resize', position);
     vv.addEventListener('scroll', position);
   }
-  vault.onChange(() => {
-    if (shown || document.activeElement === textarea) update(true);
-  });
+  for (const s of sources) {
+    s.onChange(() => {
+      if (shown || document.activeElement === textarea) update(true);
+    });
+  }
 
   return { handleKey, close, isOpen: () => shown };
 }

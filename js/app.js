@@ -7,9 +7,13 @@ import { createPreview } from './preview.js';
 import { createImageInserter } from './images.js';
 import { createVaultIndex, readVaultAppConfig } from './vault-index.js';
 import { createOutsideLookup } from './outside.js';
-import { createLinkCompletion } from './link-completion.js';
+import { createCompletion, linkSource, tagSource } from './link-completion.js';
+import { createTagIndex } from './tag-index.js';
+import { createTagPanel } from './tag-panel.js';
+import { createPins } from './pins.js';
+import { createPinPanel } from './pin-panel.js';
 import { attachmentPlan, findHeadingLine } from './links.js';
-import { toggleTaskOnLine } from './md-utils.js';
+import { toggleTaskOnLine, FOLDER_MIME } from './md-utils.js';
 import { pdfTitle, waitForImages, printPage } from './print.js';
 import { promptText, choiceDialog, pickFolderDialog, formDialog, toast } from './ui.js';
 import { DAILY_DEFAULTS, resolveDailySettings, readVaultDailyConfig, ensureDailyNote } from './daily.js';
@@ -113,6 +117,9 @@ async function startMain(drive) {
   const meta = createMetaCache(drive);
   const vault = createVaultIndex({ drive }); // §12.1 vault 全体の索引（[[リンク]] の解決と補完に使う）
   const outside = createOutsideLookup({ drive }); // §13 vault の外にあるファイルの検索（セッション中キャッシュ。「更新」で捨てる）
+  const tagIndex = createTagIndex({ drive, vault, store: storage }); // §15.2 全ノートのタグ（差分だけ読む）
+  // §16 ピン留め（.obsidian/bookmarks.json）
+  const pins = createPins({ drive, onError: (e) => toast(`ピン留めを保存できませんでした: ${e.message}`, { error: true }) });
   let root = null;
   let mode = 'edit';
   let previewTimer = null;
@@ -154,6 +161,7 @@ async function startMain(drive) {
       renderNow();
     },
     onOpenNote: (entry, opts) => openFile(entry, opts),
+    onOpenTag: (name) => showTagInSidebar(name),
   });
 
   // ---- エディタ ----
@@ -166,7 +174,10 @@ async function startMain(drive) {
     fileInput: $('image-input'),
     drive,
     onToggleMode: () => setMode(mode === 'edit' ? 'preview' : 'edit'),
-    onChange: scheduleRender,
+    onChange() {
+      scheduleRender();
+      scheduleLiveTags();
+    },
     onFolderChanged: (folderId) => tree.refreshFolder(folderId),
     getImages: () => images,
     getCompletion: () => completion,
@@ -176,9 +187,25 @@ async function startMain(drive) {
       storage.remove('lastFileId');
       showDocName(null);
       el.preview.replaceChildren();
+      pinPanel.setActive(null);
+      updatePinButton();
     },
   });
-  completion = createLinkCompletion({ textarea: el.textarea, vault, replaceRange: editor.api.replaceRange });
+  completion = createCompletion({
+    textarea: el.textarea,
+    sources: [linkSource(vault), tagSource(tagIndex, () => (editor.getDoc() ? editor.getDoc().id : null))],
+    replaceRange: editor.api.replaceRange,
+  });
+
+  // 開いているノートのタグを編集中の本文から取り直す（§15.2。保存は待たない）
+  let liveTagTimer = null;
+  function scheduleLiveTags() {
+    clearTimeout(liveTagTimer);
+    liveTagTimer = setTimeout(() => {
+      const d = editor.getDoc();
+      if (d) tagIndex.setLive(d.id, editor.getText());
+    }, 1500);
+  }
 
   // .obsidian/app.json（§12.5）。デイリーノートの設定と同じく最初の利用時に1回読み、キャッシュする（ルート変更・更新で捨てる）
   let vaultApp; // undefined: 未読み込み / null: app.json なし
@@ -215,20 +242,34 @@ async function startMain(drive) {
   const tree = createTree({
     treeEl: $('tree'),
     resultsEl: $('results'),
+    browseEl: $('browse'),
     searchEl: $('search'),
     buttons: { newNote: $('btn-new-note'), newFolder: $('btn-new-folder'), reload: $('btn-reload') },
     drive,
     meta,
     onOpen: (entry) => openFile(entry),
+    onTagSearch: (name) => showTagInSidebar(name),
+    onTextSearch: () => setSideTab('files'),
     onVaultChange(change) {
       if (change.type === 'add') vault.add(change.file);
-      else if (change.type === 'rename') vault.rename(change.id, change.name);
-      else if (change.type === 'remove') vault.remove(change.id);
-      else if (change.type === 'reload') {
+      else if (change.type === 'rename') {
+        vault.rename(change.id, change.name);
+        pinsRenamed(change.parentId, change.oldName, change.name);
+      } else if (change.type === 'remove') {
+        vault.remove(change.id);
+        pinsRemoved(change.parentId, change.name);
+      } else if (change.type === 'reload') {
         vaultApp = undefined;
         outside.clear();
         vault.rebuild();
+        pins.reload();
       }
+    },
+    async menuItems(entry, parentId) {
+      if (entry.mimeType === FOLDER_MIME || !/\.md$/i.test(entry.name) || pins.getStatus() === 'invalid') return [];
+      const path = await pathIn(parentId, entry.name);
+      if (!path) return [];
+      return [{ label: pins.isPinned(path) ? 'ピン留めを外す' : 'ピン留め', run: () => togglePin(path) }];
     },
     onRenamed(entry) {
       const d = editor.getDoc();
@@ -244,6 +285,86 @@ async function startMain(drive) {
     },
   });
 
+  // ---- ピン留め（§16） ----
+  const pinPanel = createPinPanel({ el: $('pins'), pins, vault, onOpen: (entry, opts) => openFile(entry, opts) });
+  const btnPin = $('btn-pin');
+
+  /** ルートからのパス（`フォルダ/ノート.md`）。ルートの外・たどれなければ null */
+  async function pathIn(parentId, name) {
+    if (!root || !parentId) return null;
+    try {
+      const chain = await meta.chain(parentId, root.id);
+      return chain ? [...chain.map((c) => c.name), name].join('/') : null;
+    } catch {
+      return null;
+    }
+  }
+  async function pinsRenamed(parentId, oldName, newName) {
+    const dir = await pathIn(parentId, '');
+    if (dir === null || !oldName) return;
+    await pins.renamed(dir + oldName, dir + newName);
+  }
+  async function pinsRemoved(parentId, name) {
+    const path = await pathIn(parentId, name);
+    if (path) await pins.removed(path);
+  }
+  async function togglePin(path) {
+    const on = pins.isPinned(path);
+    const ok = await (on ? pins.unpin(path) : pins.pin(path));
+    if (ok) toast(on ? 'ピン留めを外しました' : 'ピン留めしました', { duration: 1500 });
+  }
+
+  /** 上部バーの 📌 を、開いているノートの状態に合わせる */
+  let pinButtonSeq = 0;
+  async function updatePinButton() {
+    const seq = ++pinButtonSeq;
+    const d = editor.getDoc();
+    const path = d ? await pathIn(d.parentId, d.name) : null;
+    if (seq !== pinButtonSeq) return;
+    const on = pins.isPinned(path);
+    btnPin.disabled = !path || pins.getStatus() === 'invalid';
+    btnPin.setAttribute('aria-pressed', String(on));
+    btnPin.title = on ? 'ピン留めを外す' : 'ピン留め';
+    btnPin.setAttribute('aria-label', btnPin.title);
+  }
+  btnPin.addEventListener('click', async () => {
+    const d = editor.getDoc();
+    const path = d ? await pathIn(d.parentId, d.name) : null;
+    if (path) await togglePin(path);
+  });
+  pins.onChange(updatePinButton);
+
+  // ---- サイドバーの「ファイル / タグ」（§15.4） ----
+  const tagPanel = createTagPanel({
+    el: $('tags'),
+    tagIndex,
+    vault,
+    onOpen: (entry) => openFile(entry),
+    rootName: () => (root ? root.name : ''),
+  });
+  const sideTabs = { files: $('tab-files'), tags: $('tab-tags') };
+  function setSideTab(name) {
+    for (const [k, b] of Object.entries(sideTabs)) {
+      b.setAttribute('aria-selected', String(k === name));
+      b.classList.toggle('active', k === name);
+    }
+    $('files-pane').hidden = name !== 'files';
+    tagPanel.setVisible(name === 'tags');
+  }
+  sideTabs.files.addEventListener('click', () => setSideTab('files'));
+  sideTabs.tags.addEventListener('click', () => {
+    if (sideTabs.tags.classList.contains('active')) tagPanel.reset(); // もう一度押すとタグ一覧の先頭に戻る
+    setSideTab('tags');
+  });
+  setSideTab('files');
+
+  /** タグのノート一覧をサイドバーに出す（iPhone ではドロワーを開く） */
+  function showTagInSidebar(name) {
+    setSideTab('tags');
+    tagPanel.showTag(name);
+    setSidebar(true);
+  }
+
   // ---- ノートを開く / 閉じる ----
   function showDocName(name) {
     el.docName.textContent = name ? name.replace(/\.md$/i, '') : 'ノートを選択してください';
@@ -256,6 +377,9 @@ async function startMain(drive) {
     storage.set('lastFileId', d.id);
     showDocName(d.name);
     tree.setActive(d.id, d.parentId);
+    tagPanel.setActive(d.id);
+    pinPanel.setActive(d.id);
+    updatePinButton();
     el.preview.scrollTop = 0;
     renderNow();
   }
@@ -290,6 +414,8 @@ async function startMain(drive) {
     await editor.close();
     showDocName(null);
     el.preview.replaceChildren();
+    pinPanel.setActive(null);
+    updatePinButton();
   }
 
   // ---- 名前変更（ヘッダー） ----
@@ -311,9 +437,11 @@ async function startMain(drive) {
     const name = /\.md$/i.test(input) ? input : `${input}.md`;
     if (name === d.name) return;
     try {
+      const oldName = d.name;
       await drive.rename(d.id, name);
       meta.invalidate(d.id);
       vault.rename(d.id, name);
+      pinsRenamed(d.parentId, oldName, name);
       editor.setName(name);
       showDocName(name);
       tree.refreshFolder(d.parentId);
@@ -427,7 +555,7 @@ async function startMain(drive) {
     openToday();
   });
 
-  // ---- PDF 書き出し（§15。window.print() + 印刷用 CSS。印刷画面で「PDFに保存」を選んでもらう） ----
+  // ---- PDF 書き出し（§17。window.print() + 印刷用 CSS。印刷画面で「PDFに保存」を選んでもらう） ----
   let pdfBusy = false;
   async function exportPdf() {
     if (pdfBusy) return;
@@ -518,6 +646,9 @@ async function startMain(drive) {
     vaultApp = undefined;
     outside.clear();
     vault.start(picked.id);
+    tagIndex.start(picked.id);
+    tagPanel.reset();
+    pins.start(picked.id);
     if (!demo) storage.set('rootFolder', picked);
     meta.clear();
     if (!keepNote) await closeDoc();
@@ -525,9 +656,16 @@ async function startMain(drive) {
   }
 
   // ---- 索引の更新（§12.1）：最後に作ってから10分以上経ってフォーカスが戻ったら裏で作り直す ----
-  window.addEventListener('focus', () => vault.refreshIfStale());
+  // ピン留めは 1 分以上経っていれば読み直す（ほかの端末での変更の反映。§16.2）
+  window.addEventListener('focus', () => {
+    vault.refreshIfStale();
+    pins.refreshIfStale();
+  });
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') vault.refreshIfStale();
+    if (document.visibilityState === 'visible') {
+      vault.refreshIfStale();
+      pins.refreshIfStale();
+    }
   });
 
   // ---- 起動処理: ルートフォルダ ----

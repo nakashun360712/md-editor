@@ -190,6 +190,13 @@ button, input, textarea { font: inherit; color: inherit; touch-action: manipulat
 #save-status.clickable { cursor: pointer; text-decoration: underline; }
 #btn-split { display: none; }
 @media (min-width: 1100px) { #btn-split { display: inline-flex; } }
+/* iPhone：「保存済み」は小さい ✓ だけにして、ノート名（デイリーノートの8桁など）が省略されないようにする。文字は DOM に残し、読み上げには伝わる */
+@media (max-width: 767.98px) {
+  #topbar { gap: 4px; }
+  .doc-name { padding: 0 4px; }
+  #save-status[data-status="saved"] { font-size: 0; }
+  #save-status[data-status="saved"]::after { content: "✓"; font-size: 14px; }
+}
 @media (max-width: 767.98px) { #btn-pdf { display: none; } #main[data-mode="preview"] #btn-pdf { display: inline-flex; } }
 
 #toolbar { display: flex; gap: 6px; flex: none; padding: 6px calc(8px + var(--sar)) 6px calc(8px + var(--sal)); border-bottom: 1px solid var(--border); background: var(--bg-alt); overflow-x: auto; }

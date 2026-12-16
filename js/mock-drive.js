@@ -524,6 +524,34 @@ export function filePreviewUrl(id) {
   return `about:blank#${encodeURIComponent(id)}`;
 }
 
+// ---- iOS の PDF 作成用の一時ファイル（§17.5）。nodes には入れない（一覧や検索に出さない） ----
+const tempDocs = new Map(); // id -> {id, name, createdTime}
+let lastTempHtml = '';
+
+export async function createTempDoc(name, html) {
+  await delay();
+  const id = `mock-temp-${++seq}`;
+  tempDocs.set(id, { id, name, createdTime: now() });
+  lastTempHtml = String(html);
+  return { id };
+}
+
+export async function exportDocPdf(id) {
+  await delay(100);
+  if (!tempDocs.has(id)) throw new DriveError(404, 'ファイルが見つかりません');
+  return minimalPdf();
+}
+
+export async function deleteTempDoc(id) {
+  await delay();
+  tempDocs.delete(id); // 無ければ成功扱い
+}
+
+export async function listTempDocs() {
+  await delay(15);
+  return [...tempDocs.values()].map((t) => ({ id: t.id, createdTime: t.createdTime }));
+}
+
 // ---- デモ用フック: コンソールから window.__mockDrive.touch(fileId) で外部変更を模擬 ----
 if (typeof window !== 'undefined') {
   window.__mockDrive = {
@@ -564,6 +592,14 @@ if (typeof window !== 'undefined') {
     },
     text(fileId) {
       return get(fileId).content;
+    },
+    /** 残っている PDF 用の一時ファイル */
+    tempDocs() {
+      return [...tempDocs.values()].map((t) => ({ ...t }));
+    },
+    /** 最後に createTempDoc へ渡された HTML */
+    lastTempHtml() {
+      return lastTempHtml;
     },
   };
 }

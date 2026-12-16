@@ -15,7 +15,9 @@ import { createPinPanel } from './pin-panel.js';
 import { attachmentPlan, findHeadingLine } from './links.js';
 import { toggleTaskOnLine, FOLDER_MIME } from './md-utils.js';
 import { pdfTitle, waitForImages, printPage } from './print.js';
-import { promptText, choiceDialog, pickFolderDialog, formDialog, toast } from './ui.js';
+import { buildExportHtml } from './export-html.js';
+import { convertHtmlToPdf, cleanupTempDocs, needsDrivePdf, isTouchDevice, sharePdf } from './pdf-drive.js';
+import { promptText, choiceDialog, pickFolderDialog, formDialog, toast, hideToast } from './ui.js';
 import { DAILY_DEFAULTS, resolveDailySettings, readVaultDailyConfig, ensureDailyNote } from './daily.js';
 
 const $ = (id) => document.getElementById(id);
@@ -582,6 +584,8 @@ async function startMain(drive) {
       if (changed()) return abort();
       if (!imagesOk) toast('読み込めていない画像があります');
       clearTimeout(slowTimer);
+      // iOS のホーム画面アプリは印刷画面が開かないため、Drive で PDF にする（§17.5）
+      if (needsDrivePdf()) return await exportPdfViaDrive(startDoc);
       // 準備に時間がかかるとユーザー操作の有効期間が切れ、Safari が自動印刷とみなしてブロックしうる。もう一度押してもらう
       if (navigator.userActivation && !navigator.userActivation.isActive) {
         const pick = await choiceDialog({
@@ -593,15 +597,58 @@ async function startMain(drive) {
       }
       const opened = await printPage(pdfTitle(startDoc.name));
       if (!opened) {
-        toast('印刷画面を開けませんでした。ホーム画面のアプリで開いている場合は、Safari で開いて試してください', { error: true, duration: 8000 });
+        // タッチ端末は印刷画面が開かないことがあるので Drive 方式に切り替える。それ以外は再試行してもらう
+        if (isTouchDevice()) return await exportPdfViaDrive(startDoc);
+        toast('印刷画面を開けませんでした。もう一度試してください', { error: true });
       }
     } catch (e) {
-      toast(`PDFを書き出せませんでした: ${e.message}`, { error: true });
+      const big = /exportSizeLimitExceeded|too large/i.test(String(e.message));
+      toast(big ? 'PDFが大きすぎます（上限10MB）。画像を減らして試してください' : `PDFを書き出せませんでした: ${e.message}`, { error: true });
     } finally {
       clearTimeout(slowTimer);
       pdfBusy = false;
       el.btnPdf.disabled = false;
     }
+  }
+  /**
+   * Drive 方式（§17.5）：プレビューの HTML → 一時の Google ドキュメント → PDF → 一時ファイルを削除 → 共有シート。
+   * 変換中に本文やノートが変わっても、開始時の内容の PDF として続ける。エラーは呼び出し元（exportPdf）が表示する
+   */
+  async function exportPdfViaDrive(startDoc) {
+    toast('PDFを作っています…', { duration: 60000 });
+    let result;
+    try {
+      const name = pdfTitle(startDoc.name);
+      const html = await buildExportHtml(el.preview, name);
+      result = await convertHtmlToPdf({ drive, storage, title: name, html });
+    } catch (e) {
+      hideToast();
+      throw e;
+    }
+    hideToast();
+    const file = new File([result.blob], `${pdfTitle(startDoc.name)}.pdf`, { type: 'application/pdf' });
+    const pick = await choiceDialog({
+      title: 'PDFができました',
+      choices: [{ label: '共有・保存する', value: 'share', variant: 'primary' }],
+    });
+    if (pick === 'share') {
+      try {
+        const r = await sharePdf(file);
+        if (r === 'unsupported') {
+          const url = URL.createObjectURL(file);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = file.name;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 60000);
+        }
+      } catch (e) {
+        toast(`共有できませんでした: ${e.message}`, { error: true });
+      }
+    }
+    if (!result.cleaned) toast('ドライブに一時ファイルが残っています。次に起動したときに削除します', { duration: 6000 });
   }
   el.btnPdf.addEventListener('click', exportPdf);
   // Cmd/Ctrl+P はノートが開いているときだけ奪う（textarea にフォーカスがあっても効く）。開いていなければブラウザの印刷に任せる
@@ -715,6 +762,7 @@ async function startMain(drive) {
   }
 
   setMode('edit');
+  cleanupTempDocs({ drive, storage }); // §17.5 前回消せなかった PDF 用の一時ファイルを裏で消す
 }
 
 boot().catch((e) => {

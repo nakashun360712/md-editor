@@ -98,3 +98,112 @@ test('findManyByName: ページングをたどる', async () => {
     },
   );
 });
+
+// ---- iOS の PDF 作成用の一時ファイル（§17.5） ----
+const textOf = async (blob) => new TextDecoder().decode(await blob.arrayBuffer());
+
+test('createTempDoc: multipart で Google ドキュメントを作る（parents なし・appProperties の目印・HTML 本文）', async () => {
+  await withFetch(
+    () => json({ id: 'doc1' }),
+    async (calls) => {
+      const r = await drive.createTempDoc('一時', '<p>あ</p>');
+      assert.deepEqual(r, { id: 'doc1' });
+      assert.equal(calls[0].init.method, 'POST');
+      const u = new URL(calls[0].url);
+      assert.equal(u.searchParams.get('uploadType'), 'multipart');
+      assert.equal(u.searchParams.get('fields'), 'id');
+      const body = await textOf(calls[0].init.body);
+      const meta = JSON.parse(body.split('\r\n\r\n')[1].split('\r\n--')[0]);
+      assert.deepEqual(meta, {
+        name: '一時',
+        mimeType: 'application/vnd.google-apps.document',
+        appProperties: { mdEditorTemp: '1' },
+      });
+      assert.match(body, /Content-Type: text\/html; charset=UTF-8\r\n\r\n<p>あ<\/p>\r\n--/);
+    },
+  );
+});
+
+test('createText: 既存の multipart の動作は変わらない（parents あり・本文の型はファイルの型）', async () => {
+  await withFetch(
+    () => json({ id: 'n1' }),
+    async (calls) => {
+      await drive.createText('P', 'a.md', '本文');
+      const body = await textOf(calls[0].init.body);
+      const meta = JSON.parse(body.split('\r\n\r\n')[1].split('\r\n--')[0]);
+      assert.deepEqual(meta, { name: 'a.md', parents: ['P'], mimeType: 'text/markdown' });
+      assert.match(body, /Content-Type: text\/markdown\r\n\r\n本文/);
+      assert.match(calls[0].url, /fields=id,name,mimeType/);
+    },
+  );
+});
+
+test('exportDocPdf: files/{id}/export?mimeType=application/pdf を呼び Blob を返す', async () => {
+  await withFetch(
+    () => ({ ok: true, status: 200, blob: async () => new Blob(['%PDF'], { type: 'application/pdf' }) }),
+    async (calls) => {
+      const b = await drive.exportDocPdf('d 1');
+      assert.match(calls[0].url, /\/files\/d%201\/export\?mimeType=application\/pdf$/);
+      assert.equal(b.type, 'application/pdf');
+    },
+  );
+});
+
+test('deleteTempDoc: 目印を確かめてから DELETE する', async () => {
+  await withFetch(
+    (url, init) => (init && init.method === 'DELETE' ? { ok: true, status: 204 } : json({ id: 'd1', appProperties: { mdEditorTemp: '1' } })),
+    async (calls) => {
+      await drive.deleteTempDoc('d1');
+      assert.equal(calls.length, 2);
+      assert.match(calls[0].url, /\/files\/d1\?fields=id,appProperties$/);
+      assert.equal(calls[1].init.method, 'DELETE');
+      assert.match(calls[1].url, /\/files\/d1$/);
+    },
+  );
+});
+
+test('deleteTempDoc: 目印がないファイルは DELETE を呼ばずエラー', async () => {
+  for (const props of [undefined, {}, { mdEditorTemp: '0' }]) {
+    await withFetch(
+      () => json({ id: 'x', appProperties: props }),
+      async (calls) => {
+        await assert.rejects(() => drive.deleteTempDoc('x'), (e) => e.name === 'DriveError');
+        assert.equal(calls.length, 1);
+        assert.ok(calls.every((c) => !(c.init && c.init.method === 'DELETE')));
+      },
+    );
+  }
+});
+
+test('deleteTempDoc: 確認でも削除でも 404 は成功扱い、ほかのエラーは投げる', async () => {
+  const notFound = { ok: false, status: 404, statusText: 'Not Found', json: async () => ({ error: { message: 'File not found' } }) };
+  await withFetch(() => notFound, async () => {
+    await drive.deleteTempDoc('gone');
+  });
+  await withFetch(
+    (url, init) => (init && init.method === 'DELETE' ? notFound : json({ id: 'd', appProperties: { mdEditorTemp: '1' } })),
+    async () => {
+      await drive.deleteTempDoc('gone2');
+    },
+  );
+  await withFetch(
+    () => ({ ok: false, status: 500, statusText: 'x', json: async () => ({}) }),
+    async () => {
+      await assert.rejects(() => drive.deleteTempDoc('d'), (e) => e.status === 500);
+    },
+  );
+});
+
+test('listTempDocs: appProperties の目印で探す', async () => {
+  await withFetch(
+    () => json({ files: [{ id: 'a', createdTime: '2026-01-01T00:00:00Z' }] }),
+    async (calls) => {
+      const r = await drive.listTempDocs();
+      assert.deepEqual(r, [{ id: 'a', createdTime: '2026-01-01T00:00:00Z' }]);
+      const u = new URL(calls[0].url);
+      assert.equal(u.searchParams.get('q'), "appProperties has { key='mdEditorTemp' and value='1' } and trashed = false");
+      assert.equal(u.searchParams.get('fields'), 'files(id,createdTime)');
+      assert.equal(u.searchParams.get('pageSize'), '100');
+    },
+  );
+});

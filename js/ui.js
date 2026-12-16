@@ -328,3 +328,10 @@ export function toast(message, { error = false, duration = 3500 } = {}) {
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), duration);
 }
+
+/** 出ているトーストをすぐに消す */
+export function hideToast() {
+  clearTimeout(toastTimer);
+  const el = document.getElementById('toast');
+  if (el) el.classList.remove('show');
+}

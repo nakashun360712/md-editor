@@ -44,7 +44,9 @@ js/bookmarks.js       … `.obsidian/bookmarks.json` の解析と変更（純粋
 js/pins.js            … ピン留めの読み込みと Drive への書き込み（§16.2）
 js/pin-panel.js       … サイドバーのピン留め欄（§16.3）
 js/print.js           … PDF 書き出し（印刷）の補助：保存名の決定・画像の読み込み待ち・print の呼び出し（§17）
-tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs, tests/merge.test.mjs, tests/tags.test.mjs, tests/tag-index.test.mjs, tests/bookmarks.test.mjs, tests/pins.test.mjs, tests/outside.test.mjs, tests/print.test.mjs, tests/drive-api.test.mjs, tests/mock-drive.test.mjs … `node --test tests/*.test.mjs` で実行
+js/export-html.js     … プレビューの DOM から Google ドキュメント取り込み用の HTML を作る（iOS の PDF 作成。§17.5）
+js/pdf-drive.js       … Drive で HTML を PDF に変換・一時ファイルの削除と後始末・共有シート（iOS の PDF 作成。§17.5）
+tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs, tests/merge.test.mjs, tests/tags.test.mjs, tests/tag-index.test.mjs, tests/bookmarks.test.mjs, tests/pins.test.mjs, tests/outside.test.mjs, tests/print.test.mjs, tests/export-html.test.mjs, tests/pdf-drive.test.mjs, tests/drive-api.test.mjs, tests/mock-drive.test.mjs … `node --test tests/*.test.mjs` で実行
 docs/SETUP.md         … Google Cloud と GitHub Pages の設定手順（日本語、ユーザー向け）
 ```
 
@@ -101,6 +103,10 @@ implicit フローではトークンが 1 時間で切れ、リフレッシュ�
 | `findChild(parentId, name, {folder})` | 名前の完全一致で子を1件探す（`name = '…'` のシングルクォートとバックスラッシュはエスケープ）。無ければ null |
 | `search(text)` | `q = fullText contains '…' and trashed = false`、最大50件。`.md` への絞り込みはクライアント側（`isVisibleEntry`）で行う |
 | `getRootFolder()` | `files/root` のメタデータ（マイドライブ） |
+| `createTempDoc(name, html)` | iOS の PDF 作成用（§17.5）。multipart で、メタデータ `{name, mimeType: 'application/vnd.google-apps.document', appProperties: {mdEditorTemp: '1'}}`（parents なし＝マイドライブ直下）、本文 `text/html; charset=UTF-8`、`fields=id`。`{id}` を返す |
+| `exportDocPdf(id)` | `GET files/{id}/export?mimeType=application/pdf` → Blob |
+| `deleteTempDoc(id)` | 一時ファイルの完全削除（ゴミ箱に入れない）。先に `files/{id}?fields=id,appProperties` を取り、`appProperties.mdEditorTemp === '1'` でなければ `DriveError` を投げて削除しない。一致したら `DELETE files/{id}`。確認か削除が 404 ならすでに無いものとして成功扱い |
+| `listTempDocs()` | `q = appProperties has { key='mdEditorTemp' and value='1' } and trashed = false`、`fields=files(id,createdTime)`、`pageSize=100` |
 
 - `headRevisionId` は本文が変わったときだけ変わる。競合検出に使う（`version` は名前変更などのメタデータ変更でも進むので使わない）。`trashed` はゴミ箱にあるかどうか。
 
@@ -127,7 +133,7 @@ implicit フローではトークンが 1 時間で切れ、リフレッシュ�
 - 検索：入力して Enter で `drive.search` を呼ぶ。結果のうちルートフォルダ配下のものだけを、親をたどって判定して表示（親 ID → メタデータのキャッシュを使い、たどるのは最大20階層）。結果をクリックで開く。検索欄を空にするとツリーに戻る。
 
 ### 5.4 エディタ（js/editor.js）
-- ヘッダー：ドロワー開閉ボタン、ファイル名（タップで名前変更）、保存状態の表示（「保存済み」「保存中…」「未保存」「保存エラー」）、編集/プレビュー切り替え、（幅 1100px 以上のときだけ）左右分割表示の切り替え。
+- ヘッダー：ドロワー開閉ボタン、ファイル名（タップで名前変更）、保存状態の表示（「保存済み」「保存中…」「未保存」「保存エラー」。幅 767.98px 以下では「保存済み」だけ文字を見せず小さい「✓」にし、ノート名を省略されにくくする。DOM の文字は残す。ほかの状態は文字のまま）、編集/プレビュー切り替え、（幅 1100px 以上のときだけ）左右分割表示の切り替え。
 - 本文は `<textarea>`（等幅でなくてよい、行間ゆったり、`spellcheck=false`、`autocapitalize=off`、`autocorrect=off`）。
 - ツールバー（エディタ上部、iPhone でも押しやすい大きさ）：
   - チェックボックス：カーソル行を `- [ ] ` に変換。すでにタスク行なら `[ ]` ↔ `[x]` を切り替え。普通のリスト行 `- ` ならタスク行に変える。
@@ -469,7 +475,8 @@ Obsidian と同じ書き方のタグを扱う。本文の `#タグ` と、frontm
 2. 保留中のプレビュー描画を止め、本文を取る。準備が 500ms を超えたらトースト「PDFを準備しています…」。
 3. `preview.render(text)` を待つ。`render` は画像と [[リンク]] の解決（vault 外の検索を含む）が終わると、「その描画がまだ最新か」の真偽値で解決する Promise を返す（描画自体は同期的。失敗しても reject しない）。false なら中止する。続けて `waitForImages`（既定15秒）で画像の読み込みを待つ。待つ間にノートや本文が変わったときも中止する。画像が時間切れなら、トーストで知らせて続行する。編集モードでもモードは切り替えない（`#preview` は画面上は非表示のまま、印刷 CSS で表示する）。
 4. `navigator.userActivation.isActive` が false（準備が長引き、Safari が自動印刷とみなしてブロックしうる）なら、「印刷画面を開く」ボタンだけのモーダルを挟み、押された操作から印刷する。
-5. `printPage(pdfTitle(ノート名))`。`document.title` をノート名（`.md` と禁止文字を除く）にして `window.print()` を同期的に呼ぶ（保存時のファイル名になる）。タイトルは afterprint では戻さず（iOS では afterprint がダイアログを閉じる前に発火する）、印刷のあと最初の pointerdown / keydown で戻す。`beforeprint` が発火しない（print が無い・例外・2秒）ときは false を返し、案内のトーストを出す。
+5. iOS のホーム画面アプリ（`needsDrivePdf()`）なら、印刷は呼ばずに §17.5 の Drive 方式へ進む（4 のモーダルも出さない）。
+6. `printPage(pdfTitle(ノート名))`。`document.title` をノート名（`.md` と禁止文字を除く）にして `window.print()` を同期的に呼ぶ（保存時のファイル名になる）。タイトルは afterprint では戻さず（iOS では afterprint がダイアログを閉じる前に発火する）、印刷のあと最初の pointerdown / keydown で戻す。`beforeprint` が発火しない（print が無い・例外・2秒）ときは false を返す。タッチ端末（`isTouchDevice()`）なら §17.5 の Drive 方式に切り替え、そうでなければトースト「印刷画面を開けませんでした。もう一度試してください」を出す。
 
 ### 17.3 印刷用 CSS（css/style.css 末尾）
 - `@page { size: A4; margin: 18mm 16mm; }`。
@@ -480,5 +487,22 @@ Obsidian と同じ書き方のタグを扱う。本文の `#タグ` と、frontm
 - 操作用の部品（PDF カードのボタンと iframe、タスク無効の注意書き、vault 外のマーク）は印刷しない。
 
 ### 17.4 未確認のこと・範囲外
-- **iOS のホーム画面アプリ（スタンドアロン）で印刷画面が開くかは未確認。** 開かない場合は、トーストで「Safari で開いて試してください」と案内する。
-- 範囲外：PDF を Drive に直接保存すること。
+- iOS のホーム画面アプリ（スタンドアロン）では印刷画面が開かないことを、実機で確認した。そのため §17.5 の方式を使う。
+- 範囲外：Mac など印刷画面が使える環境で、PDF を Drive に直接保存すること。
+
+### 17.5 iOS での PDF 作成（Drive で変換）
+`needsDrivePdf()`（`navigator.standalone === true` かつ `maxTouchPoints > 1`）のとき、または印刷が開けなかったタッチ端末で使う。Mac の動作は変えない。
+
+- **流れ**（`exportPdf` の描画・画像待ち・変更の確認までは共通。その後 `exportPdfViaDrive`）：
+  1. トースト「PDFを作っています…」。
+  2. `buildExportHtml(#preview, ノート名)`（js/export-html.js）で、描画済みのプレビューを複製して自己完結した HTML にする（元の DOM は変えない）。
+  3. `convertHtmlToPdf`（js/pdf-drive.js）：`createTempDoc` → `exportDocPdf` → `deleteTempDoc`（成功でも失敗でも）。
+  4. `File`（`<ノート名>.pdf`）を作り、モーダル「PDFができました」の「共有・保存する」を押したときに `sharePdf` で共有シートを開く（`navigator.share` をユーザー操作の中で同期的に呼ぶ）。`navigator.canShare` が使えなければ `<a download>` でダウンロードさせる（objectURL は60秒後に revoke）。共有の例外はトーストで知らせる。
+- **変換中の変更**：本文やノートが変わっても、開始時の内容の PDF として続ける。`pdfBusy` とボタンの disabled は最後まで保つ。
+- **一時ファイル**：マイドライブ直下（vault の中には作らない）に、名前「md-editor の一時ファイル（自動で削除されます）<ノート名>」の Google ドキュメントとして作る。目印は `appProperties.mdEditorTemp = '1'`。この目印がないファイルは削除しない。削除はゴミ箱に入れず完全削除。
+- **後始末**：変換の開始時に localStorage の `pdfTempPending` を立て、削除できたら消す（前回の消し残しのフラグがすでに立っていたら、起動時の後始末まで残す）。削除に失敗したら1回だけ再試行し、それでも駄目ならフラグを残して PDF は返す（このときトースト「ドライブに一時ファイルが残っています。次に起動したときに削除します」）。`createTempDoc` が失敗したときもフラグは残す（応答だけ失われてファイルができていることがあるため）。起動時（ルート決定後）に `cleanupTempDocs` を裏で1回呼ぶ。フラグがあるときだけ `listTempDocs` を呼び、作成から10分以上たったものを削除する（別の端末で変換中のものを消さない）。10分未満のものや削除に失敗したものが残らなければフラグを消す。例外は投げない。
+- **HTML の作り方**（`buildExportHtml`）：Google ドキュメントは `<style>` とインラインスタイルの一部しか解釈しないため、重要な見た目はインラインスタイルでも付ける。操作用の部品（ボタン、PDF カードの本体、タスク無効の注意書き、vault 外のマーク）は消す。チェックボックスは `☑` / `☐` の文字にする。wikilink とタグなど http(s)/mailto 以外のリンクは文字だけにする。frontmatter のプロパティは2列の表にする。`var(--color-*)` は実際の色に置き換える。pre は等幅・背景つきの段落にし、空白とタブを `&nbsp;` で保つ。画像は、blob: / data: のものを canvas で白地の JPEG（長辺 1400px 以下・品質 0.85）にする。HTML 全体が 4.5MB を超えたら長辺 900px・品質 0.7 で作り直す。http(s) の画像は URL のまま残す。読み込めていない画像と変換に失敗した画像は「（画像を表示できません: alt）」の文字にする。
+- **上限**：Google ドキュメントの PDF export は 10MB まで。超えると 403（`exportSizeLimitExceeded`）になり、トースト「PDFが大きすぎます（上限10MB）。画像を減らして試してください」を出す。
+- **見た目が Mac と違う**：Mac の印刷用 CSS ではなく Google ドキュメントの取り込みで組むため、余白、フォント、表や引用の見た目は Mac の PDF と一致しない。
+- **未確認**：変換結果の見た目と、iOS の共有シートの動作は、実機で未確認。
+- **デモモード**：mock-drive の `createTempDoc` などは一時ファイルを nodes と別の Map に持ち、一覧や検索には出さない。`exportDocPdf` は最小の PDF を返す。`window.__mockDrive.tempDocs()` で残っている一時ファイル、`window.__mockDrive.lastTempHtml()` で最後に渡された HTML を見られる。

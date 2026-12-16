@@ -113,15 +113,20 @@ export async function updateText(id, text, { keepalive = false, mimeType = 'text
 }
 
 async function multipartCreate(parentId, name, mimeType, content) {
+  return multipartUpload({ name, parents: [parentId], mimeType }, mimeType, content, META_FIELDS);
+}
+
+/** メタデータ（JSON）と本文を multipart で送って作る。bodyType は本文の Content-Type */
+async function multipartUpload(metaObj, bodyType, content, fields) {
   const boundary = `----mdeditor${Math.random().toString(36).slice(2)}`;
-  const meta = JSON.stringify({ name, parents: [parentId], mimeType });
+  const meta = JSON.stringify(metaObj);
   const body = new Blob([
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n`,
-    `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+    `--${boundary}\r\nContent-Type: ${bodyType}\r\n\r\n`,
     content,
     `\r\n--${boundary}--`,
   ]);
-  const res = await request(`${UPLOAD}/files?uploadType=multipart&fields=${META_FIELDS}`, {
+  const res = await request(`${UPLOAD}/files?uploadType=multipart&fields=${fields}`, {
     method: 'POST',
     headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
     body,
@@ -247,4 +252,55 @@ export function fileViewUrl(id) {
 /** iframe 埋め込み用のプレビュー URL */
 export function filePreviewUrl(id) {
   return `https://drive.google.com/file/d/${encodeURIComponent(id)}/preview`;
+}
+
+// ---- iOS の PDF 作成用の一時ファイル（§17.5）。マイドライブ直下に置き、appProperties の目印で見分ける ----
+const TEMP_KEY = 'mdEditorTemp';
+
+/** HTML から一時的な Google ドキュメントを作る（Drive が HTML を取り込んで変換する）。{id} を返す */
+export function createTempDoc(name, html) {
+  return multipartUpload(
+    { name, mimeType: 'application/vnd.google-apps.document', appProperties: { [TEMP_KEY]: '1' } },
+    'text/html; charset=UTF-8',
+    html,
+    'id',
+  );
+}
+
+/** Google ドキュメントを PDF にして Blob で返す */
+export async function exportDocPdf(id) {
+  const res = await request(`${API}/files/${encodeURIComponent(id)}/export?mimeType=application/pdf`);
+  return res.blob();
+}
+
+/**
+ * 一時ファイルを完全に削除する（ゴミ箱には入れない）。
+ * 誤って別のファイルを消さないよう、先に目印（appProperties.mdEditorTemp）を確かめ、無ければ DriveError で削除しない。
+ * すでに無い（404）ときは成功扱い
+ */
+export async function deleteTempDoc(id) {
+  const url = `${API}/files/${encodeURIComponent(id)}`;
+  try {
+    const res = await request(`${url}?fields=id,appProperties`);
+    const j = await res.json();
+    if (!j.appProperties || j.appProperties[TEMP_KEY] !== '1') {
+      throw new DriveError(400, '一時ファイルの目印がないため削除しません');
+    }
+    await request(url, { method: 'DELETE' });
+  } catch (e) {
+    if (e instanceof DriveError && e.status === 404) return;
+    throw e;
+  }
+}
+
+/** 残っている一時ファイルの一覧（[{id, createdTime}]） */
+export async function listTempDocs() {
+  const params = new URLSearchParams({
+    q: `appProperties has { key='${TEMP_KEY}' and value='1' } and trashed = false`,
+    fields: 'files(id,createdTime)',
+    pageSize: '100',
+  });
+  const res = await request(`${API}/files?${params}`);
+  const j = await res.json();
+  return j.files || [];
 }

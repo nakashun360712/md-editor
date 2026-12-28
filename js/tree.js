@@ -324,8 +324,13 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
     const ids = [root.id, ...expanded];
     children.clear();
     treeEl.classList.add('busy');
-    await Promise.all(ids.map((id) => loadFolder(id, true)));
-    treeEl.classList.remove('busy');
+    buttons.reload.disabled = true;
+    try {
+      await Promise.all(ids.map((id) => loadFolder(id, true)));
+    } finally {
+      treeEl.classList.remove('busy');
+      buttons.reload.disabled = false;
+    }
     render();
     toast('再読み込みしました', { duration: 1500 });
   }

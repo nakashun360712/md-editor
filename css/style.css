@@ -289,9 +289,10 @@ button.outside-mark { padding: 0 4px; border: 0; border-bottom: 1px dotted var(-
   margin-bottom: 8px;
 }
 
-/* ---- デイリーノート ---- */
-#btn-today { gap: 4px; }
-@media (max-width: 767.98px) { #btn-today .today-label { display: none; } }
+/* ---- 上部バーの「更新」「今日」（狭い画面ではアイコンだけ） ---- */
+#btn-today, #btn-reload { gap: 4px; }
+@media (max-width: 899.98px) { #btn-today .btn-label, #btn-reload .btn-label { display: none; } }
+@media (max-width: 767.98px) { #btn-today, #btn-reload { padding: 0 7px; } #btn-drawer { width: 36px; } } /* ノート名の幅を残す */
 
 /* ---- Obsidian リンク（§12） ---- */
 .pdf-card { margin: 0.8em 0; border: 1px solid var(--border); border-radius: 10px; background: var(--bg-alt); overflow: hidden; }

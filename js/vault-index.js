@@ -131,7 +131,7 @@ export function createVaultIndex({ drive, concurrency = CONCURRENCY }) {
       buildPromise = build();
       return buildPromise;
     },
-    /** 作り直す（サイドバーの「更新」）。古い索引は完成まで使い続ける */
+    /** 作り直す（ヘッダーの「更新」）。古い索引は完成まで使い続ける */
     rebuild() {
       if (!rootId) return Promise.resolve();
       if (status !== 'ready') status = 'building';

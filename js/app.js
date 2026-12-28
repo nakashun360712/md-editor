@@ -518,7 +518,7 @@ async function startMain(drive) {
   // ---- デイリーノート（§11） ----
   let vaultDaily = null; // .obsidian/daily-notes.json のキャッシュ（設定変更・ルート変更で捨てる）
   let dailyBusy = false;
-  const dailyButtons = [$('btn-today'), $('btn-today-side')];
+  const btnToday = $('btn-today');
 
   const dailyOverride = () => storage.get('dailySettings', {}) || {};
 
@@ -530,7 +530,7 @@ async function startMain(drive) {
   async function openToday() {
     if (dailyBusy || !root) return;
     dailyBusy = true;
-    dailyButtons.forEach((b) => (b.disabled = true));
+    btnToday.disabled = true;
     try {
       const settings = resolveDailySettings(await loadVaultDaily(), dailyOverride());
       const r = await ensureDailyNote({ drive, rootId: root.id, settings });
@@ -547,10 +547,10 @@ async function startMain(drive) {
       toast(`デイリーノートを開けませんでした: ${e.message}`, { error: true });
     } finally {
       dailyBusy = false;
-      dailyButtons.forEach((b) => (b.disabled = false));
+      btnToday.disabled = false;
     }
   }
-  dailyButtons.forEach((b) => b.addEventListener('click', openToday));
+  btnToday.addEventListener('click', openToday);
   document.addEventListener('keydown', (e) => {
     if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.key.toLowerCase() !== 'd') return;
     e.preventDefault();

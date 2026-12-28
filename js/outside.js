@@ -1,6 +1,6 @@
 // vault（ルートフォルダ）の外にあるファイルの検索（仕様は docs/SPEC.md §13）。
 // 解決できなかった .md 以外のリンク・埋め込みの名前を、1つのノートの描画につき1回の問い合わせ（findManyByName）でまとめて探す。
-// 結果はセッション中メモリにキャッシュする（見つからなかった名前も「無し」として覚える）。サイドバーの「更新」で clear() する。
+// 結果はセッション中メモリにキャッシュする（見つからなかった名前も「無し」として覚える）。ヘッダーの「更新」で clear() する。
 import { sortOutsideEntries } from './links.js';
 
 const nfc = (s) => String(s).normalize('NFC');
@@ -94,7 +94,7 @@ export function createOutsideLookup({ drive, coalesceMs = COALESCE_MS }) {
       return folders.get(folderId);
     },
 
-    /** キャッシュを捨てる（サイドバーの「更新」・ルート変更） */
+    /** キャッシュを捨てる（ヘッダーの「更新」・ルート変更） */
     clear() {
       gen++;
       found = new Map();

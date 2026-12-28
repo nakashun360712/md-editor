@@ -121,7 +121,7 @@ export function createPins({ drive, onError = () => {} }) {
       loadedAt = 0;
       return load();
     },
-    /** 読み直す（サイドバーの「更新」） */
+    /** 読み直す（ヘッダーの「更新」） */
     reload: () => load(),
     /** 最後に読んでから 1 分以上経っていれば読み直す（フォーカス復帰時。ほかの端末での変更の反映） */
     refreshIfStale(now = Date.now()) {

@@ -31,7 +31,7 @@ test('convertHtmlToPdf: 成功したら PDF を返し、一時ファイルを消
   assert.equal(r.cleaned, true);
   assert.equal(r.blob.type, 'application/pdf');
   assert.deepEqual(drive.log.map((l) => l[0]), ['create', 'export', 'delete']);
-  assert.equal(drive.log[0][1], 'md-editor の一時ファイル（自動で削除されます）メモ');
+  assert.equal(drive.log[0][1], 'Abasidian の一時ファイル（自動で削除されます）メモ');
   assert.equal(drive.log[0][2], '<p>a</p>');
   assert.equal(storage.has('pdfTempPending'), false);
 });

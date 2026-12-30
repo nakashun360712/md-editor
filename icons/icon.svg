@@ -1,8 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" fill="#3b6fd8"/>
-  <g fill="none" stroke="#ffffff" stroke-width="40" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M90 360 V150 L170 260 L250 150 V360"/>
-    <path d="M370 150 V350"/>
-    <path d="M310 290 L370 360 L430 290"/>
-  </g>
+  <rect width="512" height="512" fill="#12151d"/>
+  <!-- 黒曜石の割れ面をイメージした「A」。左から光が当たる -->
+  <path fill="#a9c6ff" d="M256 88 L200 120 L92 416 L128 416 Z"/>
+  <path fill="#6c9bf5" d="M256 88 L128 416 L176 416 L256 200 Z"/>
+  <path fill="#3b6fd8" d="M256 88 L256 200 L336 416 L384 416 Z"/>
+  <path fill="#264c9e" d="M256 88 L312 120 L420 416 L384 416 Z"/>
+  <path fill="#dbe7ff" d="M211 322 L301 322 L320 372 L192 372 Z"/>
 </svg>

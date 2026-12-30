@@ -1,6 +1,6 @@
 {
-  "name": "md-editor",
-  "short_name": "md-editor",
+  "name": "Abasidian",
+  "short_name": "Abasidian",
   "description": "Google Drive 上の Markdown を編集する",
   "lang": "ja",
   "start_url": "./",

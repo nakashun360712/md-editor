@@ -1,4 +1,4 @@
-# md-editor 仕様書（v1）
+# Abasidian 仕様書（v1）
 
 Google Drive 上のフォルダにある Markdown ファイルを、Mac のブラウザと iPhone の Safari（ホーム画面に追加した PWA）から編集する Web アプリ。データは Google Drive にのみ置く。サーバーは持たない（静的ファイルだけで動く）。GitHub Pages で公開する。
 
@@ -50,7 +50,7 @@ tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault
 docs/SETUP.md         … Google Cloud と GitHub Pages の設定手順（日本語、ユーザー向け）
 ```
 
-PNG アイコンは SVG から生成してよい（macOS の `sips` や `qlmanage`、または Python 標準ライブラリだけで書いた PNG 生成など、追加インストール不要な方法で）。デザインはシンプルな単色背景＋白い「M↓」程度でよい。
+PNG アイコンは SVG から生成してよい（macOS の `sips` や `qlmanage`、または Python 標準ライブラリだけで書いた PNG 生成など、追加インストール不要な方法で）。デザインは黒に近い単色背景＋多面体風の「A」（黒曜石 = obsidian の割れ面をイメージ）。
 
 ## 3. 認証（js/auth.js）
 
@@ -499,7 +499,7 @@ Obsidian と同じ書き方のタグを扱う。本文の `#タグ` と、frontm
   3. `convertHtmlToPdf`（js/pdf-drive.js）：`createTempDoc` → `exportDocPdf` → `deleteTempDoc`（成功でも失敗でも）。
   4. `File`（`<ノート名>.pdf`）を作り、モーダル「PDFができました」の「共有・保存する」を押したときに `sharePdf` で共有シートを開く（`navigator.share` をユーザー操作の中で同期的に呼ぶ）。`navigator.canShare` が使えなければ `<a download>` でダウンロードさせる（objectURL は60秒後に revoke）。共有の例外はトーストで知らせる。
 - **変換中の変更**：本文やノートが変わっても、開始時の内容の PDF として続ける。`pdfBusy` とボタンの disabled は最後まで保つ。
-- **一時ファイル**：マイドライブ直下（vault の中には作らない）に、名前「md-editor の一時ファイル（自動で削除されます）<ノート名>」の Google ドキュメントとして作る。目印は `appProperties.mdEditorTemp = '1'`。この目印がないファイルは削除しない。削除はゴミ箱に入れず完全削除。
+- **一時ファイル**：マイドライブ直下（vault の中には作らない）に、名前「Abasidian の一時ファイル（自動で削除されます）<ノート名>」の Google ドキュメントとして作る。目印は `appProperties.mdEditorTemp = '1'`。この目印がないファイルは削除しない。削除はゴミ箱に入れず完全削除。
 - **後始末**：変換の開始時に localStorage の `pdfTempPending` を立て、削除できたら消す（前回の消し残しのフラグがすでに立っていたら、起動時の後始末まで残す）。削除に失敗したら1回だけ再試行し、それでも駄目ならフラグを残して PDF は返す（このときトースト「ドライブに一時ファイルが残っています。次に起動したときに削除します」）。`createTempDoc` が失敗したときもフラグは残す（応答だけ失われてファイルができていることがあるため）。起動時（ルート決定後）に `cleanupTempDocs` を裏で1回呼ぶ。フラグがあるときだけ `listTempDocs` を呼び、作成から10分以上たったものを削除する（別の端末で変換中のものを消さない）。10分未満のものや削除に失敗したものが残らなければフラグを消す。例外は投げない。
 - **HTML の作り方**（`buildExportHtml`）：Google ドキュメントは `<style>` とインラインスタイルの一部しか解釈しないため、重要な見た目はインラインスタイルでも付ける。操作用の部品（ボタン、PDF カードの本体、タスク無効の注意書き、vault 外のマーク）は消す。チェックボックスは `☑` / `☐` の文字にする。wikilink とタグなど http(s)/mailto 以外のリンクは文字だけにする。frontmatter のプロパティは2列の表にする。`var(--color-*)` は実際の色に置き換える。pre は等幅・背景つきの段落にし、空白とタブを `&nbsp;` で保つ。画像は、blob: / data: のものを canvas で白地の JPEG（長辺 1400px 以下・品質 0.85）にする。HTML 全体が 4.5MB を超えたら長辺 900px・品質 0.7 で作り直す。http(s) の画像は URL のまま残す。読み込めていない画像と変換に失敗した画像は「（画像を表示できません: alt）」の文字にする。
 - **上限**：Google ドキュメントの PDF export は 10MB まで。超えると 403（`exportSizeLimitExceeded`）になり、トースト「PDFが大きすぎます（上限10MB）。画像を減らして試してください」を出す。

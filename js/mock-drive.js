@@ -169,7 +169,7 @@ note('demo-link-demo', 'リンクのデモ.md', 'demo-root', `# Obsidian リン�
 \`[[コードの中は変換しない]]\`
 `);
 
-note('demo-welcome', 'はじめに.md', 'demo-root', `# md-editor デモ
+note('demo-welcome', 'はじめに.md', 'demo-root', `# Abasidian デモ
 
 これは **デモモード** です。Google にログインせずに、すべての機能を試せます（内容はリロードで消えます）。
 

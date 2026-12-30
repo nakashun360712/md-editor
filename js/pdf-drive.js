@@ -27,7 +27,7 @@ async function tryDelete(drive, id) {
 export async function convertHtmlToPdf({ drive, storage, title, html }) {
   const hadPending = !!storage.get(PENDING_KEY); // 前回の消し残しがあるときは、今回うまくいってもフラグを残す
   storage.set(PENDING_KEY, true);
-  const { id } = await drive.createTempDoc(`md-editor の一時ファイル（自動で削除されます）${title}`, html);
+  const { id } = await drive.createTempDoc(`Abasidian の一時ファイル（自動で削除されます）${title}`, html);
   let blob = null;
   let failure = null;
   try {

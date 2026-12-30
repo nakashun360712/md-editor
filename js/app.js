@@ -79,7 +79,7 @@ async function boot() {
     if (r.error) loginError = r.error;
     if (!isClientIdSet()) {
       showScreen({
-        title: 'md-editor',
+        title: 'Abasidian',
         message: 'docs/SETUP.md の手順で CLIENT_ID を設定してください（js/config.js の CLIENT_ID）。設定前でも、デモモードで機能を試せます。',
         actions: [{ label: 'デモモードを試す', href: `${location.pathname}?demo=1`, primary: true }],
       });
@@ -88,12 +88,12 @@ async function boot() {
     if (!auth.getToken()) {
       // 前にログインしていれば、ボタンを押さずに自動ログインを試す（失敗して戻ってきたら下のボタンを出す）
       if (!loginError && !r.silentFailed && auth.canAutoSignIn()) {
-        showScreen({ title: 'md-editor', message: 'ログインしています…', actions: [] });
+        showScreen({ title: 'Abasidian', message: 'ログインしています…', actions: [] });
         auth.signIn({ silent: true });
         return;
       }
       showScreen({
-        title: 'md-editor',
+        title: 'Abasidian',
         message: loginError || 'Google ドライブにログインして始めます。',
         actions: [
           { label: 'Google でログイン', onClick: () => auth.signIn(), primary: true },

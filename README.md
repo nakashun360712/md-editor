@@ -1,4 +1,4 @@
-# md-editor
+# Abasidian
 
 Google Drive 上の Markdown ノートを、Mac のブラウザと iPhone の Safari（ホーム画面に追加）から編集する Web アプリ。サーバー不要の静的ファイルだけで動く。
 

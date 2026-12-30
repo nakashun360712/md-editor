@@ -1,6 +1,7 @@
 // 起動・画面全体の状態管理・イベント。
 import { isClientIdSet, isDemo, storage } from './config.js';
 import * as auth from './auth.js';
+import { applyTheme, themeRecord } from './theme.js';
 import { createMetaCache, createTree } from './tree.js';
 import { createEditor } from './editor.js';
 import { createPreview } from './preview.js';
@@ -17,11 +18,12 @@ import { toggleTaskOnLine, FOLDER_MIME } from './md-utils.js';
 import { pdfTitle, waitForImages, printPage } from './print.js';
 import { buildExportHtml } from './export-html.js';
 import { convertHtmlToPdf, cleanupTempDocs, needsDrivePdf, isTouchDevice, sharePdf } from './pdf-drive.js';
-import { promptText, choiceDialog, pickFolderDialog, formDialog, toast, hideToast } from './ui.js';
+import { promptText, choiceDialog, pickFolderDialog, formDialog, themeDialog, toast, hideToast } from './ui.js';
 import { DAILY_DEFAULTS, resolveDailySettings, readVaultDailyConfig, ensureDailyNote } from './daily.js';
 
 const $ = (id) => document.getElementById(id);
 const demo = isDemo();
+applyTheme(storage.get('theme')); // §5.7
 
 const el = {
   banner: $('banner'),
@@ -498,6 +500,7 @@ async function startMain(drive) {
     const choices = [
       { label: 'ルートフォルダを変更', value: 'root' },
       { label: 'デイリーノートの設定', value: 'daily' },
+      { label: 'テーマの色', value: 'theme' },
     ];
     choices.push(demo ? { label: 'デモモードを終了', value: 'exit' } : { label: 'ログアウト', value: 'logout', variant: 'danger' });
     const c = await choiceDialog({ title: '設定', choices });
@@ -506,6 +509,14 @@ async function startMain(drive) {
       if (picked) await setRoot(picked);
     } else if (c === 'daily') {
       await editDailySettings();
+    } else if (c === 'theme') {
+      await themeDialog({
+        value: storage.get('theme'),
+        onChange(theme) {
+          applyTheme(theme);
+          if (!storage.set('theme', themeRecord(theme))) toast('テーマの色を保存できませんでした', { error: true });
+        },
+      });
     } else if (c === 'logout') {
       await editor.flush();
       auth.signOut();

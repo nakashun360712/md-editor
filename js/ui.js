@@ -1,4 +1,5 @@
 // モーダル・トーストなどの共通 UI。window.alert / confirm / prompt は使わない。
+import { THEME_COLORS, THEME_SCHEMES, normalizeTheme } from './theme.js';
 
 function h(tag, className, text) {
   const el = document.createElement(tag);
@@ -217,6 +218,77 @@ export function choiceDialog({ title, message, choices, cancelLabel = 'キャン
         cancel.addEventListener('click', () => close(null));
         box.appendChild(cancel);
       }
+    },
+  });
+}
+
+/** テーマの色と明るさ（§5.7）。選ぶたびに onChange({color, scheme}) を呼び、その場で画面に反映させる */
+export function themeDialog({ value, onChange }) {
+  const theme = normalizeTheme(value);
+  return openModal({
+    title: 'テーマの色',
+    build(box, close) {
+      const updates = [];
+      const refresh = () => updates.forEach((fn) => fn());
+      const change = (patch) => {
+        Object.assign(theme, patch);
+        refresh();
+        onChange({ ...theme });
+      };
+
+      const swatches = h('div', 'theme-swatches');
+      for (const c of THEME_COLORS) {
+        const btn = h('button', 'theme-swatch');
+        btn.type = 'button';
+        const dot = h('span', 'theme-dot');
+        dot.style.background = c.swatch || c.color;
+        btn.append(dot, h('span', '', c.label));
+        btn.addEventListener('click', () => change({ color: c.color }));
+        updates.push(() => {
+          const on = theme.color === c.color;
+          btn.classList.toggle('active', on);
+          btn.setAttribute('aria-pressed', String(on));
+        });
+        swatches.appendChild(btn);
+      }
+
+      const custom = h('label', 'theme-swatch');
+      const customDot = h('span', 'theme-dot');
+      const input = h('input');
+      input.type = 'color';
+      input.setAttribute('aria-label', '自由に色を選ぶ');
+      input.value = theme.color || THEME_COLORS[0].swatch;
+      input.addEventListener('input', () => change({ color: input.value }));
+      updates.push(() => {
+        const on = !!theme.color && !THEME_COLORS.some((c) => c.color === theme.color);
+        custom.classList.toggle('active', on);
+        customDot.classList.toggle('any', !on);
+        customDot.style.background = on ? theme.color : '';
+      });
+      custom.append(customDot, h('span', '', '自由に選ぶ'), input);
+      swatches.appendChild(custom);
+
+      const schemes = h('div', 'side-tabs');
+      for (const s of THEME_SCHEMES) {
+        const btn = h('button', '', s.label);
+        btn.type = 'button';
+        btn.addEventListener('click', () => change({ scheme: s.value }));
+        updates.push(() => {
+          const on = theme.scheme === s.value;
+          btn.classList.toggle('active', on);
+          btn.setAttribute('aria-pressed', String(on));
+        });
+        schemes.appendChild(btn);
+      }
+
+      box.append(
+        swatches,
+        h('p', 'theme-note', '文字が読みにくくなる色は、自動で濃さを調整します。'),
+        h('p', 'modal-label', '明るさ（自動は端末の設定に合わせます）'),
+        schemes,
+        buttonRow([{ label: '閉じる', value: true, variant: 'primary' }], close),
+      );
+      refresh();
     },
   });
 }

@@ -13,6 +13,18 @@
   <link rel="icon" type="image/svg+xml" href="icons/icon.svg">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="css/style.css">
+  <script>
+    // 選んだテーマの色を、画面が出る前に反映する（あとで js/theme.js が同じ内容を反映し直す。SPEC §5.7）
+    try {
+      const demo = new URLSearchParams(location.search).has('demo') ? 'demo:' : '';
+      const theme = JSON.parse(localStorage.getItem(demo + 'theme')) || {};
+      if (theme.scheme === 'light' || theme.scheme === 'dark') document.documentElement.dataset.scheme = theme.scheme;
+      const style = document.createElement('style');
+      style.id = 'theme-style';
+      style.textContent = theme.css || '';
+      document.head.appendChild(style);
+    } catch { /* 標準の色のまま */ }
+  </script>
 </head>
 <body>
   <div id="banner" hidden>

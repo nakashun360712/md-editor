@@ -31,6 +31,7 @@ js/preview.js         … プレビュー描画・チェックボックス操作
 js/images.js          … 画像の貼り付け/選択 → 縮小 → アップロード
 js/md-utils.js        … DOM に依存しない純粋関数（テスト対象）
 js/ui.js              … モーダル（入力・確認）、トースト
+js/theme.js           … テーマの色と明るさ（§5.7）
 js/daily.js           … デイリーノート（純粋関数 + Drive 接続。§11）
 js/links.js           … Obsidian リンクの解析・解決・補完の並べ替え・添付フォルダの決定（純粋関数。§12）
 js/vault-index.js     … vault 全体の索引と .obsidian/app.json の読み込み（§12.1, §12.5）
@@ -121,7 +122,7 @@ implicit フローではトークンが 1 時間で切れ、リフレッシュ�
 - **幅 768px 未満（iPhone）**：エディタが全画面。左上のボタンでサイドバーがドロワーとして重なって開く。ファイルを開くとドロワーは閉じる。
 - `viewport-fit=cover` と `env(safe-area-inset-*)` でノッチ・ホームバーを避ける。`apple-mobile-web-app-capable` 等の meta を入れる。
 - iOS で入力欄にフォーカスしたときズームしないよう、textarea / input のフォントサイズは 16px 以上。
-- ライト / ダークは `prefers-color-scheme` に従う。
+- ライト / ダークは `prefers-color-scheme` に従う（設定で固定もできる。§5.7）。
 
 ### 5.3 サイドバー（js/tree.js）
 - ルートフォルダ以下をツリー表示。フォルダは開いたときに `listChildren` で遅延読み込みし、結果をキャッシュ。
@@ -164,6 +165,16 @@ implicit フローではトークンが 1 時間で切れ、リフレッシュ�
 - ファイル名：`Pasted image YYYYMMDDHHmmss.<ext>`（Obsidian と同じ形式。同じ秒に複数なら `-1`, `-2` を付ける）。
 - 縮小：長辺 2000px を超える、または 2MB を超える画像は、canvas で長辺 2000px 以下に縮小して JPEG（品質 0.85）にする。PNG で小さいもの（スクショ等）はそのまま。GIF はそのまま。
 - アップロード中はカーソル位置に `![アップロード中…]()` を仮挿入し、完了したら `![](attachments/Pasted%20image%20….png)` に置き換える（スペースは `%20` にエンコード）。失敗したら仮挿入を消してトースト。
+
+### 5.7 テーマの色（js/theme.js）
+- 設定メニュー「テーマの色」で、用意した8色か自由な色（`<input type="color">`）と、明るさ（自動 / ライト / ダーク）を選ぶ。選ぶとすぐ反映して保存する。
+- localStorage `theme` に `{color, scheme, css}` を保存する（端末ごと）。`color` が null なら標準の色で、style.css の値をそのまま使う。
+- 変わるのは `--accent` `--accent-fg` `--bg-alt` `--border` `--hover`。本文の背景と文字、締め切りの色（`--color-*`）、エラーの色は変えない。
+- 選んだ色は、背景とのコントラストが 4.5 以上になるまで、ライトでは黒、ダークでは白を混ぜる。
+- 明るさの固定は `<html data-scheme="light|dark">`。自動なら属性を付けない。
+- 一瞬標準の色が見えないよう、index.html の `<head>` のスクリプトが保存済みの `css` を先に反映する。
+- 印刷（PDF）は `@media screen` の外なので、常に標準の色・白地になる。
+- テストは tests/theme.test.mjs。
 
 ## 6. 保存と競合（重要）
 

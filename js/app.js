@@ -9,6 +9,7 @@ import { createImageInserter } from './images.js';
 import { createVaultIndex, readVaultAppConfig } from './vault-index.js';
 import { createOutsideLookup } from './outside.js';
 import { withShortcuts } from './shortcuts.js';
+import { emptyTabs, restoreTabs, openTab, closeTab, renameTab, createTabBar } from './tabs.js';
 import { createCompletion, linkSource, tagSource } from './link-completion.js';
 import { createTagIndex } from './tag-index.js';
 import { createTagPanel } from './tag-panel.js';
@@ -170,7 +171,7 @@ async function startMain(rawDrive) {
       editor.applyText(toggleTaskOnLine(renderedSource, lineIndex));
       renderNow();
     },
-    onOpenNote: (entry, opts) => openFile(entry, opts),
+    onOpenNote: (entry, opts) => openFile(entry, { ...opts, newTab: true }), // ノート内のリンクは新しいタブで開く（§21）
     onOpenTag: (name) => showTagInSidebar(name),
   });
 
@@ -199,6 +200,7 @@ async function startMain(rawDrive) {
       el.preview.replaceChildren();
       pinPanel.setActive(null);
       updatePinButton();
+      dropActiveTab();
     },
   });
   completion = createCompletion({
@@ -278,12 +280,14 @@ async function startMain(rawDrive) {
       }
     },
     async menuItems(entry, parentId) {
-      if (entry.mimeType === FOLDER_MIME || !/\.md$/i.test(entry.name) || pins.getStatus() === 'invalid') return [];
-      const path = await pathIn(parentId, entry.name);
-      if (!path) return [];
-      return [{ label: pins.isPinned(path) ? 'ピン留めを外す' : 'ピン留め', run: () => togglePin(path) }];
+      if (entry.mimeType === FOLDER_MIME || !/\.md$/i.test(entry.name)) return [];
+      const items = [{ label: '新しいタブで開く', run: () => openFile(entry, { newTab: true }) }];
+      const path = pins.getStatus() === 'invalid' ? null : await pathIn(parentId, entry.name);
+      if (!path) return items;
+      return [...items, { label: pins.isPinned(path) ? 'ピン留めを外す' : 'ピン留め', run: () => togglePin(path) }];
     },
     onRenamed(entry) {
+      setTabs(renameTab(tabs, entry.id, entry.name));
       const d = editor.getDoc();
       if (d && entry.id === d.id) {
         editor.setName(entry.name);
@@ -292,8 +296,10 @@ async function startMain(rawDrive) {
     },
     async onDeleted(entry) {
       const d = editor.getDoc();
-      if (!d) return;
-      if (entry.id === d.id || (await meta.isInside(d.parentId, entry.id))) await closeDoc();
+      if (d && (entry.id === d.id || (await meta.isInside(d.parentId, entry.id)))) {
+        await closeDoc();
+        dropActiveTab();
+      } else setTabs(closeTab(tabs, entry.id));
     },
   });
 
@@ -378,15 +384,54 @@ async function startMain(rawDrive) {
     setSidebar(true);
   }
 
+  // ---- ノートのタブ（§21） ----
+  let tabs = emptyTabs();
+  const scrolls = new Map(); // ノートの id -> タブを離れたときのスクロール位置（セッション中だけ）
+  const tabBar = createTabBar({
+    el: $('note-tabs'),
+    onSelect: (id) => selectTab(id),
+    onClose: (id) => closeNoteTab(id),
+  });
+  function setTabs(next) {
+    tabs = next;
+    storage.set('tabs', tabs.list);
+    for (const id of [...scrolls.keys()]) if (!tabs.list.some((t) => t.id === id)) scrolls.delete(id);
+    tabBar.render(tabs);
+  }
+  function selectTab(id) {
+    const d = editor.getDoc();
+    const t = tabs.list.find((x) => x.id === id);
+    if (!t || (d && d.id === id)) return Promise.resolve(false);
+    return openFile(t);
+  }
+  /** 開いているノートのタブは、隣のノートに切り替えられてから（＝保存できてから）閉じる */
+  async function closeNoteTab(id) {
+    const d = editor.getDoc();
+    const next = closeTab(tabs, id);
+    if (d && d.id === id && next.activeId) {
+      await selectTab(next.activeId);
+      const now = editor.getDoc();
+      if (now && now.id === id) return; // 保存できず、切り替えをやめた
+    }
+    setTabs(closeTab(tabs, id));
+  }
+  /** 開いていたノートが閉じた（削除など）。タブを消し、隣があれば開く */
+  function dropActiveTab() {
+    setTabs(closeTab(tabs, tabs.activeId));
+    const t = tabs.list.find((x) => x.id === tabs.activeId);
+    if (t) setTimeout(() => !editor.getDoc() && openFile(t), 0); // エディタの処理が終わってから
+  }
+
   // ---- ノートを開く / 閉じる ----
   function showDocName(name) {
     el.docName.textContent = name ? name.replace(/\.md$/i, '') : 'ノートを選択してください';
   }
 
   /** ノートが開けた（切り替わった）あとの画面更新 */
-  function afterOpen() {
+  function afterOpen({ newTab = false } = {}) {
     const d = editor.getDoc();
     if (!d) return;
+    setTabs(openTab(tabs, d, { newTab }));
     storage.set('lastFileId', d.id);
     showDocName(d.name);
     tree.setActive(d.id, d.parentId);
@@ -395,6 +440,11 @@ async function startMain(rawDrive) {
     updatePinButton();
     el.preview.scrollTop = 0;
     renderNow();
+    const pos = scrolls.get(d.id); // タブに戻ったときは、離れたときの位置から
+    if (pos) {
+      el.preview.scrollTop = pos.preview;
+      el.textarea.scrollTop = pos.editor;
+    }
   }
 
   /** `[[ノート#見出し]]` で開いたあと、見出しまでスクロール / カーソル移動する（無ければノートの先頭のまま） */
@@ -410,10 +460,12 @@ async function startMain(rawDrive) {
     if (openingId === entry.id) return; // 同じノートを読み込み中のタップは無視
     openingId = entry.id;
     if (!isWide()) setSidebar(false);
+    const from = editor.getDoc();
+    if (from) scrolls.set(from.id, { preview: el.preview.scrollTop, editor: el.textarea.scrollTop });
     try {
       const opened = await editor.open(entry);
       if (!opened) return; // 取り消された・保留・より新しい open に置き換えられた
-      afterOpen();
+      if (!from || from.id !== opened.id) afterOpen({ newTab: !!opts.newTab });
       if (opts && opts.heading) jumpToHeading(opts.heading);
     } catch (e) {
       toast(`ノートを開けませんでした: ${e.message}`, { error: true });
@@ -458,6 +510,7 @@ async function startMain(rawDrive) {
       pinsRenamed(d.parentId, oldName, name);
       editor.setName(name);
       showDocName(name);
+      setTabs(renameTab(tabs, d.id, name));
       tree.refreshFolder(d.parentId);
     } catch (e) {
       toast(`名前の変更に失敗しました: ${e.message}`, { error: true });
@@ -720,7 +773,10 @@ async function startMain(rawDrive) {
     pins.start(picked.id);
     if (!demo) storage.set('rootFolder', picked);
     meta.clear();
-    if (!keepNote) await closeDoc();
+    if (!keepNote) {
+      await closeDoc();
+      setTabs(emptyTabs());
+    }
     await tree.setRoot(picked);
   }
 
@@ -786,6 +842,7 @@ async function startMain(rawDrive) {
 
   // ---- 最後に開いていたノートを開き直す ----
   const lastId = storage.get('lastFileId');
+  setTabs(restoreTabs(storage.get('tabs'), lastId));
   if (lastId && root) {
     try {
       const m = await drive.getMetadata(lastId);

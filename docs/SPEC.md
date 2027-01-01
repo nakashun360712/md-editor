@@ -37,6 +37,7 @@ js/links.js           … Obsidian リンクの解析・解決・補完の並べ
 js/vault-index.js     … vault 全体の索引と .obsidian/app.json の読み込み（§12.1, §12.5）
 js/link-completion.js … エディタの `[[` / `#` 補完ポップアップ（§12.4, §15.5）
 js/outside.js         … vault の外にあるファイルの検索とセッションキャッシュ（§13）
+js/tabs.js            … 開いているノートのタブ（純粋関数 + 表示。§21）
 js/shortcuts.js       … ドライブのショートカットをリンク先として扱う層（§18）
 js/merge.js           … 行単位の差分・三方向マージ・カーソル位置の移動（純粋関数。§14）
 js/tags.js            … タグと frontmatter の解析・補完の並べ替え（純粋関数。§15）
@@ -48,7 +49,7 @@ js/pin-panel.js       … サイドバーのピン留め欄（§16.3）
 js/print.js           … PDF 書き出し（印刷）の補助：保存名の決定・画像の読み込み待ち・print の呼び出し（§17）
 js/export-html.js     … プレビューの DOM から Google ドキュメント取り込み用の HTML を作る（iOS の PDF 作成。§17.5）
 js/pdf-drive.js       … Drive で HTML を PDF に変換・一時ファイルの削除と後始末・共有シート（iOS の PDF 作成。§17.5）
-tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs, tests/merge.test.mjs, tests/tags.test.mjs, tests/tag-index.test.mjs, tests/bookmarks.test.mjs, tests/pins.test.mjs, tests/outside.test.mjs, tests/shortcuts.test.mjs, tests/print.test.mjs, tests/export-html.test.mjs, tests/pdf-drive.test.mjs, tests/drive-api.test.mjs, tests/mock-drive.test.mjs … `node --test tests/*.test.mjs` で実行
+tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs, tests/merge.test.mjs, tests/tags.test.mjs, tests/tag-index.test.mjs, tests/bookmarks.test.mjs, tests/pins.test.mjs, tests/outside.test.mjs, tests/shortcuts.test.mjs, tests/tabs.test.mjs, tests/print.test.mjs, tests/export-html.test.mjs, tests/pdf-drive.test.mjs, tests/drive-api.test.mjs, tests/mock-drive.test.mjs … `node --test tests/*.test.mjs` で実行
 docs/SETUP.md         … Google Cloud と GitHub Pages の設定手順（日本語、ユーザー向け）
 ```
 
@@ -549,3 +550,15 @@ GitHub Pages は `Cache-Control: max-age=600` を返すため、公開から10�
 - index.html の先頭のスクリプトが、js/app.js から import をたどって全モジュールと css/style.css を `cache: 'no-cache'` で取り直してから、app.js を読み込む。変わっていなければ 304 なので軽い。
 - index.html 自体が変わっていたら1回だけ読み直す（ログインから戻った直後は行わない）。
 - 3秒以内に確かめられなければ（圏外など）、手元の版で始める。
+
+## 21. ノートのタブ（v1.9）
+
+上部バーの下に、開いているノートのタブを並べる。タブが1つ以下のときは列ごと隠す。
+
+- **新しいタブで開く**：プレビューの中のノートへのリンク（`[[リンク]]`、相対パスの `.md`、ドライブの URL）と、ツリーの「…」メニューの「新しいタブで開く」。今のタブの右に足す。
+- **今のタブで開く**：ツリー、検索、ピン留め、タグ一覧、今日のデイリーノート。
+- どちらも、そのノートのタブがすでにあればそれに切り替える（同じノートを2つのタブで開かない）。
+- タブの「×」か中ボタンで閉じる。開いているノートのタブなら右隣（無ければ左隣）に切り替わる。保存できずに切り替えをやめたときは閉じない。
+- 本文を持つのは今までどおり開いている1つだけ（js/editor.js は変えない）。切り替えるたびに保存してから読み込むので、ほかの端末での変更も反映される。元に戻す（undo）の履歴は切り替えると消える。
+- タブごとのスクロール位置はセッション中だけ覚える。タブの一覧は localStorage の `tabs` に保存し、次の起動でも出す（端末ごと）。
+- ノートを削除したらそのタブも消え、ルートフォルダを変えたらすべて消える。

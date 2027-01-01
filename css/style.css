@@ -199,6 +199,15 @@ button, input, textarea { font: inherit; color: inherit; touch-action: manipulat
 .pin-btn:disabled { opacity: 0.15; cursor: default; }
 @media (max-width: 767.98px) { .pin-btn { width: 30px; font-size: 16px; } } /* iPhone ではノート名の幅を残す */
 
+/* ---- ノートのタブ（§21） ---- */
+#note-tabs { display: flex; flex: none; overflow-x: auto; overflow-y: hidden; background: var(--bg-alt); border-bottom: 1px solid var(--border); padding: 0 var(--sar) 0 var(--sal); scrollbar-width: none; }
+#note-tabs::-webkit-scrollbar { display: none; }
+.note-tab { display: flex; align-items: center; flex: 0 1 200px; min-width: 110px; border-right: 1px solid var(--border); color: var(--muted); }
+.note-tab.active { background: var(--bg); color: var(--fg); box-shadow: inset 0 2px 0 var(--accent); }
+.note-tab-name { flex: 1; min-width: 0; height: 38px; padding: 0 0 0 12px; border: 0; background: none; font-size: 14px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
+.note-tab-close { flex: none; width: 34px; height: 38px; border: 0; background: none; color: var(--muted); font-size: 16px; cursor: pointer; }
+.note-tab:not(.active):hover, .note-tab-close:hover { background: var(--hover); }
+
 /* ---- 上部バー / ツールバー ---- */
 #topbar {
   display: flex; align-items: center; gap: 6px; flex: none;
@@ -365,7 +374,7 @@ button.outside-mark { padding: 0 4px; border: 0; border-bottom: 1px dotted var(-
     color-scheme: light;
   }
   /* プレビュー以外の画面部品は隠す（詳細度の高い表示指定に負けないよう !important） */
-  #banner, #screen, #sidebar, #scrim, #topbar, #toolbar, #editor, #toast, #link-popup, .modal-overlay { display: none !important; }
+  #banner, #screen, #sidebar, #scrim, #topbar, #note-tabs, #toolbar, #editor, #toast, #link-popup, .modal-overlay { display: none !important; }
   /* 複数ページに続くよう、高さ固定・スクロール・flex を外す（編集モードの #preview { display: none } にも勝つ） */
   html, body, #app, #main, #panes, #preview {
     display: block !important; height: auto !important; min-height: 0 !important; overflow: visible !important;

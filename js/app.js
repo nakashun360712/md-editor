@@ -131,13 +131,16 @@ async function startMain(rawDrive) {
   let mode = 'edit';
   let previewTimer = null;
 
+  /** ルートからのフォルダの列。vault の外（親をたどれない共有ファイルも含む）なら null（§19） */
+  const chainOrNull = (folderId) => (folderId ? meta.chain(folderId, root.id).catch(() => null) : Promise.resolve(null));
+
   // ---- プレビュー ----
   const previewContext = async () => {
     const d = editor.getDoc();
     if (!d || !root) throw new Error('ノートが開かれていません');
-    const chain = await meta.chain(d.parentId, root.id);
+    const chain = await chainOrNull(d.parentId);
     const names = chain ? chain.map((c) => c.name) : [];
-    return { rootId: root.id, folderId: d.parentId, names, notePath: [...names, d.name].join('/') };
+    return { rootId: root.id, baseId: chain ? null : d.parentId, folderId: d.parentId, names, notePath: [...names, d.name].join('/') };
   };
 
   function renderNow() {
@@ -210,7 +213,8 @@ async function startMain(rawDrive) {
     clearTimeout(liveTagTimer);
     liveTagTimer = setTimeout(() => {
       const d = editor.getDoc();
-      if (d) tagIndex.setLive(d.id, editor.getText());
+      // vault の外のノートのタグは一覧に入れない（§19）
+      if (d && (!vault.get() || vault.pathOf(d.id))) tagIndex.setLive(d.id, editor.getText());
     }, 1500);
   }
 
@@ -228,7 +232,7 @@ async function startMain(rawDrive) {
       return d ? { docId: d.id, parentId: d.parentId } : null;
     },
     async getPlan(target) {
-      const chain = await meta.chain(target.parentId, root.id);
+      const chain = await chainOrNull(target.parentId);
       const noteFolderSegs = chain ? chain.map((c) => c.name) : [];
       return { rootId: root.id, noteFolderSegs, plan: attachmentPlan(await loadVaultApp(), noteFolderSegs) };
     },
@@ -329,6 +333,7 @@ async function startMain(rawDrive) {
     const d = editor.getDoc();
     const path = d ? await pathIn(d.parentId, d.name) : null;
     if (seq !== pinButtonSeq) return;
+    if (d) storage.set('lastFileOutside', path ? null : d.id); // vault の外のノートも、次の起動で開き直せるように（§19）
     const on = pins.isPinned(path);
     btnPin.disabled = !path || pins.getStatus() === 'invalid';
     btnPin.setAttribute('aria-pressed', String(on));
@@ -784,8 +789,9 @@ async function startMain(rawDrive) {
   if (lastId && root) {
     try {
       const m = await drive.getMetadata(lastId);
-      const chain = await meta.chain(m.parents && m.parents[0], root.id);
-      if (chain) {
+      const outsideNote = storage.get('lastFileOutside') === lastId;
+      const chain = await chainOrNull(m.parents && m.parents[0]);
+      if (chain || outsideNote) {
         await openFile(m);
         if (!editor.getDoc()) storage.remove('lastFileId'); // ゴミ箱のノートを閉じたときなど
       } else reopenWhenIndexed(lastId);

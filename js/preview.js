@@ -1,8 +1,8 @@
 // プレビュー描画: marked → DOMPurify。チェックボックス操作・画像表示・[[リンク]]・#タグ・frontmatter。
 import { marked } from 'https://cdn.jsdelivr.net/npm/marked@12.0.2/lib/marked.esm.js';
 import DOMPurify from 'https://cdn.jsdelivr.net/npm/dompurify@3.1.6/dist/purify.es.mjs';
-import { resolveRelativePath, collectTaskTexts, findTaskLines, formatDateTime } from './md-utils.js';
-import { parseLink, linkLabel, resolveLink, fileKind, headingMatches, outsideCandidateName, outsideMarkText } from './links.js';
+import { SHORTCUT_MIME, resolveRelativePath, collectTaskTexts, findTaskLines, formatDateTime } from './md-utils.js';
+import { parseLink, linkLabel, resolveLink, fileKind, headingMatches, outsideCandidateName, outsideMarkText, driveFileId } from './links.js';
 import { maskFrontmatter, findInlineTags } from './tags.js';
 import { toast, choiceDialog } from './ui.js';
 
@@ -31,7 +31,8 @@ const TASK_DISABLED_NOTICE = 'このノートではプレビューのチェッ�
  * @param {object} o
  * @param {HTMLElement} o.el 描画先
  * @param {object} o.drive
- * @param {() => Promise<{rootId: string, folderId: string, names: string[], notePath: string}>} o.getContext
+ * @param {() => Promise<{rootId: string, baseId?: string, folderId: string, names: string[], notePath: string}>} o.getContext
+ *   baseId は vault の外のノートのときだけ、そのノートのフォルダ（§19）
  *   現在のノートのフォルダ情報（names はルートからそのフォルダまでのフォルダ名、notePath はルートからのノートのパス）
  * @param {(lineIndex: number, renderedSource: string) => void} o.onToggleTask タスクが押された（ソースの行番号と、描画に使ったソース）
  * @param {(entry, opts?: {heading?: string}) => void} o.onOpenNote [[リンク]] で見つかったノート（heading は `#見出し` 付きのとき）
@@ -48,6 +49,7 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
   let tasksEnabled = false;
   let currentNonce = '';
   const wikiEntries = new WeakMap(); // 解決できた [[リンク]] の <a> -> 索引のエントリ
+  const driveNotes = new Map(); // ドライブのファイル ID -> Promise<ノートのエントリ | null（.md ではない・開けない）>（§19）
   const outsideEntries = new WeakMap(); // vault 外で同名が複数見つかった [[リンク]] の <a> -> 候補の配列
 
   async function blobUrlFor(key, fileId) {
@@ -65,9 +67,18 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
   async function resolveRelativeImage(ref, ctx) {
     const segs = resolveRelativePath(ctx.names, ref);
     if (!segs.length) return null;
-    const key = `path:${ctx.rootId}/${segs.join('/')}`;
+    // vault の外のノートは、そのノートのフォルダから先に探す（§19）
+    if (ctx.baseId) {
+      const url = await relativeImageFrom(ctx.baseId, segs).catch(() => null);
+      if (url) return url;
+    }
+    return relativeImageFrom(ctx.rootId, segs);
+  }
+
+  async function relativeImageFrom(baseId, segs) {
+    const key = `path:${baseId}/${segs.join('/')}`;
     if (urlCache.has(key)) return urlCache.get(key);
-    let cur = ctx.rootId;
+    let cur = baseId;
     for (let i = 0; i < segs.length; i++) {
       const last = i === segs.length - 1;
       const found = await drive.findChild(cur, segs[i], { folder: !last });
@@ -481,6 +492,44 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     if (unresolved.length) await finishOutsideLinks(unresolved, seq);
   }
 
+  // ---------- ノートに貼ったドライブの URL（§19） ----------
+  /** ドライブのファイル ID がノート（.md）ならそのエントリ。違う・開けないときは null（ブラウザでドライブを開く） */
+  function driveNote(id) {
+    if (!driveNotes.has(id)) {
+      const p = (async () => {
+        let m = await drive.getMetadata(id);
+        if (m.mimeType === SHORTCUT_MIME) m = await drive.getMetadata(m.shortcutDetails.targetId);
+        return !m.trashed && fileKind(m.name) === 'note' ? m : null;
+      })().catch(() => {
+        driveNotes.delete(id); // 通信の失敗かもしれないので、次の描画でもう一度調べる
+        return null;
+      });
+      driveNotes.set(id, p);
+    }
+    return driveNotes.get(id);
+  }
+
+  async function markDriveNotes(root) {
+    await Promise.all(
+      [...root.querySelectorAll('a[href]')].map(async (a) => {
+        const id = driveFileId(a.getAttribute('href'));
+        if (!id) return;
+        a.dataset.driveId = id;
+        if (await driveNote(id)) {
+          a.classList.add('drive-note');
+          a.title = 'アプリの中で開きます';
+        } else delete a.dataset.driveId;
+      }),
+    );
+  }
+
+  /** 押されたリンクがノートならアプリの中で、そうでなければ従来どおり新しいタブで開く */
+  async function openDriveLink(a) {
+    const entry = await driveNote(a.dataset.driveId);
+    if (entry) onOpenNote(entry);
+    else openInNewTab(a.href);
+  }
+
   async function resolveImages(root, seq) {
     let ctx;
     try {
@@ -582,6 +631,7 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     }
     el.scrollTop = scroll;
     const settle = (p) => p.catch(() => {});
+    settle(markDriveNotes(el)); // 見た目は変わらないので、描画の完了は待たせない
     return Promise.all([settle(resolveImages(el, seq)), settle(resolveWiki(el, seq))]).then(() => seq === renderSeq);
   }
 
@@ -628,7 +678,8 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
       const ctx = await getContext();
       const segs = resolveRelativePath(ctx.names, href);
       if (!segs.length) throw new Error('empty');
-      let found = await findNoteByPath(segs, ctx.rootId);
+      let found = ctx.baseId ? await findNoteByPath(segs, ctx.baseId).catch(() => null) : null;
+      if (!found) found = await findNoteByPath(segs, ctx.rootId);
       if (!found) {
         const base = segs[segs.length - 1];
         const list = await drive.findByName(base);
@@ -681,6 +732,11 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
     const a = e.target.closest && e.target.closest('a[href]');
     if (!a || !el.contains(a) || a.closest('.pdf-card')) return;
     const href = a.getAttribute('href') || '';
+    if (a.dataset.driveId && !(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)) {
+      e.preventDefault();
+      openDriveLink(a);
+      return;
+    }
     if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) return; // ブラウザに任せる
     e.preventDefault();
     const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//');

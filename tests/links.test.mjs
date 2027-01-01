@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   normKey, fileKind, parseLink, linkLabel, extractLinks, makeIndex, resolveLink,
   detectLinkTrigger, insertTextFor, rankCompletions, findHeadingLine, headingMatches, headingTargetKey,
-  parseAppConfig, attachmentPlan, relativeSegments, buildImageLink,
+  parseAppConfig, attachmentPlan, relativeSegments, buildImageLink, driveFileId,
 } from '../js/links.js';
 
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -268,4 +268,26 @@ test('relativeSegments / buildImageLink', () => {
   assert.equal(buildImageLink(legacy, 'Pasted image 1.png', ['研究']), '![](attachments/Pasted%20image%201.png)');
   const same = attachmentPlan({ attachmentFolderPath: '.', useMarkdownLinks: true }, ['研究']);
   assert.equal(buildImageLink(same, 'a b.png', ['研究']), '![](a%20b.png)');
+});
+
+test('driveFileId: ドライブのファイルの URL だけから ID を取り出す（§19）', () => {
+  const id = '1wH3JfYLXibRd_lr-SS';
+  for (const u of [
+    `https://drive.google.com/file/d/${id}/view`,
+    `https://drive.google.com/file/d/${id}/view?usp=sharing`,
+    `https://drive.google.com/file/d/${id}`,
+    `https://drive.google.com/file/u/0/d/${id}/edit`,
+    `https://drive.google.com/a/example.com/file/d/${id}/view`,
+    `https://drive.google.com/open?id=${id}`,
+    `https://drive.google.com/uc?export=download&id=${id}`,
+  ]) assert.equal(driveFileId(u), id, u);
+  for (const u of [
+    `https://drive.google.com/drive/folders/${id}`,
+    `https://docs.google.com/document/d/${id}/edit`,
+    `https://example.com/file/d/${id}/view`,
+    `http://drive.google.com/file/d/${id}/view`,
+    'https://drive.google.com/open?id=a/b',
+    'メモ.md',
+    '',
+  ]) assert.equal(driveFileId(u), null, u);
 });

@@ -380,6 +380,16 @@ const today = tp.file.title;
 `);
   folder('demo-ext-folder', '共有プロジェクト', 'root');
   note('demo-ext-plan', '計画.md', 'demo-ext-folder', '# 計画\n\nフォルダのショートカットの中にあるノートです。\n');
+  folder('demo-travel', '旅行', 'root');
+  note('demo-article', 'おすすめの行き先.md', 'demo-travel', '# おすすめの行き先\n\nドライブの URL から開いた、vault の外のノートです。\n\n- [次の記事](次の記事.md)\n\n![図](fig.png)\n');
+  note('demo-article2', '次の記事.md', 'demo-travel', '# 次の記事\n');
+  add({ id: 'demo-article-img', name: 'fig.png', mimeType: 'image/png', parent: 'demo-travel', content: b64ToBlob(DEMO_PNG_B64, 'image/png') });
+  note('demo-url-note', 'ドライブのURLのデモ.md', 'demo-root', `# ドライブの URL
+
+- ノート（アプリの中で開く）: [おすすめの行き先](https://drive.google.com/file/d/demo-article/view)
+- PDF（ドライブで開く）: [外部資料](https://drive.google.com/file/d/demo-outside-pdf/view)
+- フォルダ（ドライブで開く）: [旅行](https://drive.google.com/drive/folders/demo-travel)
+`);
   shortcut('demo-sc-note', '外部ノート.md', 'demo-root', 'demo-ext-note');
   shortcut('demo-sc-folder', '共有プロジェクト', 'demo-root', 'demo-ext-folder');
   shortcut('demo-sc-broken', 'リンク切れ.md', 'demo-research', 'demo-no-such-file');

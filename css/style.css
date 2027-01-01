@@ -250,7 +250,7 @@ button, input, textarea { font: inherit; color: inherit; touch-action: manipulat
 #preview h2 { font-size: 1.35em; }
 #preview > :first-child { margin-top: 0; }
 #preview a { color: var(--accent); }
-#preview a.wikilink { text-decoration: none; border-bottom: 1px dashed var(--accent); }
+#preview a.wikilink, #preview a.drive-note { text-decoration: none; border-bottom: 1px dashed var(--accent); }
 /* #タグと frontmatter のプロパティ（§15.3） */
 #preview a.tag { display: inline-block; padding: 0 0.45em; border-radius: 999px; background: var(--hover); color: var(--accent); text-decoration: none; font-size: 0.9em; line-height: 1.6; }
 #preview a.tag:hover { text-decoration: underline; }

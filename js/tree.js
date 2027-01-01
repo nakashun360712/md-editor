@@ -449,10 +449,10 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
       activeFileId = fileId;
       if (!root) return;
       if (parentId) {
-        targetFolderId = parentId;
         try {
           const chain = await meta.chain(parentId, root.id);
           if (chain) {
+            targetFolderId = parentId; // vault の外のノート（§19）のときは、作成先を変えない
             for (const f of chain) {
               expanded.add(f.id);
               await loadFolder(f.id);

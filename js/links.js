@@ -304,6 +304,23 @@ export function buildImageLink(plan, fileName, noteFolderSegs) {
   return `![](${rel.map((s) => (s === '..' ? s : encodeURIComponent(s))).join('/')})`;
 }
 
+// ---------- ノートに貼ったドライブの URL（§19） ----------
+
+/** Google ドライブのファイルの URL からファイル ID を取り出す。ファイルの URL でなければ null（フォルダ・ドキュメント等も null） */
+export function driveFileId(href) {
+  let u;
+  try {
+    u = new URL(href);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== 'https:' || u.hostname !== 'drive.google.com') return null;
+  const m = /^\/(?:a\/[^/]+\/)?file\/(?:u\/\d+\/)?d\/([\w-]+)/.exec(u.pathname);
+  if (m) return m[1];
+  const id = /^\/(?:u\/\d+\/)?(?:open|uc)$/.test(u.pathname) ? u.searchParams.get('id') : null;
+  return id && /^[\w-]+$/.test(id) ? id : null;
+}
+
 // ---------- vault の外にあるファイル（§13） ----------
 
 /**

@@ -98,6 +98,36 @@
     </main>
   </div>
 
-  <script type="module" src="js/app.js"></script>
+  <script type="module">
+    // 公開先（GitHub Pages）のファイルはブラウザに10分キャッシュされ、公開直後に開くと古い版や新旧の混ざった版が動く。
+    // 読み込む前に、変わったファイルがないかサーバーに確かめる（変わっていなければ 304 で軽い。SPEC §20）
+    const LIMIT_MS = 3000; // 圏外や遅い回線では待たずに、手元の版で始める
+    const signal = AbortSignal.timeout ? AbortSignal.timeout(LIMIT_MS) : undefined;
+    const fresh = async (url) => (await fetch(url, { cache: 'no-cache', signal })).text();
+    const seen = new Set();
+    async function freshModule(url) {
+      if (seen.has(url)) return;
+      seen.add(url);
+      const text = await fresh(url);
+      const deps = [...text.matchAll(/(?:from|import)\s*\(?\s*'(\.[^']+)'/g)].map((m) => new URL(m[1], url).href);
+      await Promise.all(deps.map(freshModule));
+    }
+    async function pageChanged() {
+      const page = location.pathname;
+      const now = await (await fetch(page, { cache: 'force-cache', signal })).text();
+      return now !== (await fresh(page));
+    }
+    const app = new URL('js/app.js', document.baseURI).href;
+    let reload = false;
+    try {
+      const [changed] = await Promise.all([pageChanged(), freshModule(app), fresh('css/style.css')]);
+      // 画面の HTML も変わっていたら読み直す（ログインから戻った直後の URL は消さない。続けては行わない）
+      reload = changed && !location.hash && !sessionStorage.getItem('pageReloaded');
+      if (reload) sessionStorage.setItem('pageReloaded', '1');
+      else sessionStorage.removeItem('pageReloaded');
+    } catch { /* 確かめられなければ手元の版のまま */ }
+    if (reload) location.reload();
+    else import(app);
+  </script>
 </body>
 </html>

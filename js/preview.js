@@ -493,18 +493,16 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
   }
 
   // ---------- ノートに貼ったドライブの URL（§19） ----------
-  /** ドライブのファイル ID がノート（.md）ならそのエントリ。違う・開けないときは null（ブラウザでドライブを開く） */
+  /** ドライブのファイル ID がノート（.md）ならそのエントリ。違えば null（ブラウザでドライブを開く）。調べられなければ reject */
   function driveNote(id) {
     if (!driveNotes.has(id)) {
       const p = (async () => {
         let m = await drive.getMetadata(id);
         if (m.mimeType === SHORTCUT_MIME) m = await drive.getMetadata(m.shortcutDetails.targetId);
         return !m.trashed && fileKind(m.name) === 'note' ? m : null;
-      })().catch(() => {
-        driveNotes.delete(id); // 通信の失敗かもしれないので、次の描画でもう一度調べる
-        return null;
-      });
+      })();
       driveNotes.set(id, p);
+      p.catch(() => driveNotes.delete(id)); // 通信の失敗かもしれないので、次に調べ直す
     }
     return driveNotes.get(id);
   }
@@ -515,17 +513,28 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
         const id = driveFileId(a.getAttribute('href'));
         if (!id) return;
         a.dataset.driveId = id;
-        if (await driveNote(id)) {
-          a.classList.add('drive-note');
-          a.title = 'アプリの中で開きます';
-        } else delete a.dataset.driveId;
+        try {
+          if (await driveNote(id)) {
+            a.classList.add('drive-note');
+            a.title = 'アプリの中で開きます';
+          } else delete a.dataset.driveId;
+        } catch {
+          /* 押されたときに調べ直す */
+        }
       }),
     );
   }
 
   /** 押されたリンクがノートならアプリの中で、そうでなければ従来どおり新しいタブで開く */
   async function openDriveLink(a) {
-    const entry = await driveNote(a.dataset.driveId);
+    let entry = null;
+    try {
+      entry = await driveNote(a.dataset.driveId);
+    } catch (e) {
+      // 黙ってブラウザを開くと原因がわからないので知らせる。権限が無いなどで読めないものはドライブで開く
+      toast(`リンク先をアプリの中で開けませんでした: ${e.message}`, { error: true });
+      if (e.status !== 403 && e.status !== 404) return;
+    }
     if (entry) onOpenNote(entry);
     else openInNewTab(a.href);
   }

@@ -4,7 +4,7 @@ import { FOLDER_MIME, sortEntries } from './md-utils.js';
 
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
-const META_FIELDS = 'id,name,mimeType,modifiedTime,version,parents,headRevisionId,trashed';
+const META_FIELDS = 'id,name,mimeType,modifiedTime,version,parents,headRevisionId,trashed,shortcutDetails';
 
 export class DriveError extends Error {
   constructor(status, message) {

@@ -8,6 +8,7 @@ import { createPreview } from './preview.js';
 import { createImageInserter } from './images.js';
 import { createVaultIndex, readVaultAppConfig } from './vault-index.js';
 import { createOutsideLookup } from './outside.js';
+import { withShortcuts } from './shortcuts.js';
 import { createCompletion, linkSource, tagSource } from './link-completion.js';
 import { createTagIndex } from './tag-index.js';
 import { createTagPanel } from './tag-panel.js';
@@ -113,11 +114,13 @@ async function boot() {
   await startMain(drive);
 }
 
-async function startMain(drive) {
+async function startMain(rawDrive) {
   el.screen.hidden = true;
   el.app.hidden = false;
   $('demo-badge').hidden = !demo;
 
+  // §18 ドライブのショートカットを、リンク先のノート / フォルダとして見せる。フォルダ選択だけは rawDrive を使う
+  const drive = withShortcuts(rawDrive, { onPlaceChange: (id) => meta.invalidate(id) });
   const meta = createMetaCache(drive);
   const vault = createVaultIndex({ drive }); // §12.1 vault 全体の索引（[[リンク]] の解決と補完に使う）
   const outside = createOutsideLookup({ drive }); // §13 vault の外にあるファイルの検索（セッション中キャッシュ。「更新」で捨てる）
@@ -265,6 +268,7 @@ async function startMain(drive) {
       } else if (change.type === 'reload') {
         vaultApp = undefined;
         outside.clear();
+        drive.refreshShortcuts();
         vault.rebuild();
         pins.reload();
       }
@@ -442,7 +446,8 @@ async function startMain(drive) {
     if (name === d.name) return;
     try {
       const oldName = d.name;
-      await drive.rename(d.id, name);
+      const place = drive.placeOf(d.id); // ショートカットなら、ショートカット自体の名前だけを変える
+      await drive.rename(place ? place.shortcutId : d.id, name);
       meta.invalidate(d.id);
       vault.rename(d.id, name);
       pinsRenamed(d.parentId, oldName, name);
@@ -505,7 +510,7 @@ async function startMain(drive) {
     choices.push(demo ? { label: 'デモモードを終了', value: 'exit' } : { label: 'ログアウト', value: 'logout', variant: 'danger' });
     const c = await choiceDialog({ title: '設定', choices });
     if (c === 'root') {
-      const picked = await pickFolderDialog(drive);
+      const picked = await pickFolderDialog(rawDrive);
       if (picked) await setRoot(picked);
     } else if (c === 'daily') {
       await editDailySettings();
@@ -700,6 +705,7 @@ async function startMain(drive) {
 
   async function setRoot(picked, { keepNote = false } = {}) {
     root = picked;
+    drive.setShortcutRoot(picked.id);
     vaultDaily = null;
     vaultApp = undefined;
     outside.clear();
@@ -726,9 +732,25 @@ async function startMain(drive) {
     }
   });
 
+  /** 深いフォルダのショートカット先は、索引ができるまでルート配下とわからない。できてから開き直す（§18） */
+  async function reopenWhenIndexed(id) {
+    const rootAtStart = root;
+    const ready = await vault.whenReady();
+    if (root !== rootAtStart || editor.getDoc() || openingId) return;
+    try {
+      const m = await drive.getMetadata(id);
+      const chain = await meta.chain(m.parents && m.parents[0], root.id);
+      if (editor.getDoc() || openingId) return;
+      if (chain) await openFile(m);
+      else if (ready) storage.remove('lastFileId');
+    } catch {
+      /* 開き直せなければ、何も開かないまま */
+    }
+  }
+
   // ---- 起動処理: ルートフォルダ ----
   async function chooseRoot() {
-    const picked = await pickFolderDialog(drive);
+    const picked = await pickFolderDialog(rawDrive);
     if (picked) {
       await setRoot(picked);
       return true;
@@ -766,7 +788,7 @@ async function startMain(drive) {
       if (chain) {
         await openFile(m);
         if (!editor.getDoc()) storage.remove('lastFileId'); // ゴミ箱のノートを閉じたときなど
-      } else storage.remove('lastFileId');
+      } else reopenWhenIndexed(lastId);
     } catch {
       storage.remove('lastFileId');
     }

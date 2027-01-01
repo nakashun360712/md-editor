@@ -1,5 +1,5 @@
 // drive.js と同じインターフェースのメモリ内モック（デモモード用）。内容はリロードで消える。
-import { FOLDER_MIME, sortEntries } from './md-utils.js';
+import { FOLDER_MIME, SHORTCUT_MIME, sortEntries } from './md-utils.js';
 import { formatDate } from './daily.js';
 
 export class DriveError extends Error {
@@ -35,6 +35,7 @@ function meta(n) {
     headRevisionId: `rev-${n.rev}`,
     trashed: !!n.trashed,
     parents: [...n.parents],
+    ...(n.targetId ? { shortcutDetails: { targetId: n.targetId, targetMimeType: n.targetMimeType } } : {}),
   };
 }
 
@@ -78,6 +79,12 @@ function setContent(n, text) {
 
 function folder(id, name, parent) {
   return add({ id, name, mimeType: FOLDER_MIME, parent });
+}
+function shortcut(id, name, parent, targetId) {
+  const n = add({ id, name, mimeType: SHORTCUT_MIME, parent });
+  n.targetId = targetId;
+  n.targetMimeType = nodes.get(targetId) ? nodes.get(targetId).mimeType : 'text/markdown';
+  return n;
 }
 function note(id, name, parent, content) {
   return add({ id, name, mimeType: 'text/markdown', parent, content });
@@ -362,6 +369,22 @@ const today = tp.file.title;
 `);
 }
 
+// ---- ショートカットのデモデータ（§18。リンク先は「デモ」フォルダの外） ----
+{
+  note('demo-ext-note', '外部ノート.md', 'demo-outside', `# 外部ノート
+
+このノートは「デモ」フォルダの外（マイドライブの「資料」フォルダ）にあり、ショートカットで見えています。編集すると元のファイルに保存されます。
+
+- [[研究メモ]]（vault の中のノート）
+- #デモ
+`);
+  folder('demo-ext-folder', '共有プロジェクト', 'root');
+  note('demo-ext-plan', '計画.md', 'demo-ext-folder', '# 計画\n\nフォルダのショートカットの中にあるノートです。\n');
+  shortcut('demo-sc-note', '外部ノート.md', 'demo-root', 'demo-ext-note');
+  shortcut('demo-sc-folder', '共有プロジェクト', 'demo-root', 'demo-ext-folder');
+  shortcut('demo-sc-broken', 'リンク切れ.md', 'demo-research', 'demo-no-such-file');
+}
+
 // ---- 自動マージのデモ（§14.4。すべて架空の内容） ----
 note('demo-merge-demo', '自動マージのデモ.md', 'demo-root', `# 自動マージのデモ
 
@@ -412,6 +435,7 @@ export async function getMetadata(id) {
 export async function readText(id) {
   await delay();
   const n = get(id, { allowTrashed: true });
+  if (n.mimeType === SHORTCUT_MIME) throw new DriveError(403, 'Only files with binary content can be directly downloaded.');
   return typeof n.content === 'string' ? n.content : '';
 }
 

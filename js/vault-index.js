@@ -61,6 +61,8 @@ export function createVaultIndex({ drive, concurrency = CONCURRENCY }) {
               (list) => {
                 if (myGen !== gen) return;
                 for (const c of list) {
+                  // ショートカット（§18）：リンク先が別の場所でも見えるもの・無いものは入れない。同じフォルダを2度たどらない
+                  if (c.duplicate || c.broken || c.id === root || next.has(c.id)) continue;
                   const isFolder = c.mimeType === FOLDER_MIME;
                   if (isFolder && isSkippedFolder(c.name)) continue;
                   const path = dir.path ? `${dir.path}/${c.name}` : c.name;

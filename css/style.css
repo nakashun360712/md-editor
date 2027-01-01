@@ -152,6 +152,7 @@ button, input, textarea { font: inherit; color: inherit; touch-action: manipulat
 .tree-caret { width: 16px; flex: none; color: var(--muted); font-size: 12px; text-align: center; }
 .tree-icon { flex: none; margin-right: 6px; font-size: 14px; }
 .tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tree-link { flex: none; margin-left: 4px; color: var(--muted); font-size: 12px; }
 .tree-more { flex: none; width: 40px; height: 40px; border: 0; background: none; font-size: 18px; color: var(--muted); cursor: pointer; border-radius: 8px; }
 .tree-more:hover { background: var(--hover); }
 .tree-loading { padding: 8px 16px; color: var(--muted); font-size: 14px; list-style: none; }

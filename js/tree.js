@@ -102,7 +102,9 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
     loading.add(id);
     try {
       const list = await drive.listChildren(id);
-      list.forEach((e) => meta.put(e));
+      list.forEach((e) => {
+        if (!e.duplicate && !e.broken) meta.put(e);
+      });
       children.set(id, list);
     } catch (e) {
       toast(`読み込みに失敗しました: ${e.message}`, { error: true });
@@ -126,7 +128,8 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
     treeEl.appendChild(renderList(root.id, 0));
   }
 
-  function renderList(folderId, depth) {
+  /** open は、いま描いている枝のフォルダの id（ショートカットが親を指していても無限に描かないため） */
+  function renderList(folderId, depth, open = new Set([folderId])) {
     const ul = h('ul', 'tree-list');
     const list = children.get(folderId);
     if (!list) {
@@ -137,6 +140,7 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
     if (!visible.length && depth === 0) ul.appendChild(h('li', 'tree-loading', 'ノートがありません'));
     for (const entry of visible) {
       const isFolder = entry.mimeType === FOLDER_MIME;
+      const loop = isFolder && open.has(entry.id);
       const li = h('li', 'tree-item');
       const row = h('div', 'tree-row');
       row.style.paddingLeft = `${8 + (depth + 1) * 14}px`;
@@ -144,7 +148,7 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
         row.classList.add('folder');
         if (entry.id === targetFolderId) row.classList.add('selected');
         row.append(
-          h('span', 'tree-caret', expanded.has(entry.id) ? '▾' : '▸'),
+          h('span', 'tree-caret', expanded.has(entry.id) && !loop ? '▾' : '▸'),
           h('span', 'tree-icon', '📁'),
         );
       } else {
@@ -153,6 +157,11 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
         row.append(h('span', 'tree-caret', ''), h('span', 'tree-icon', '📄'));
       }
       row.appendChild(h('span', 'tree-name', isFolder ? entry.name : entry.name.replace(/\.md$/i, '')));
+      if (entry.shortcutId || entry.broken) {
+        const mark = h('span', 'tree-link', entry.broken ? '（リンク切れ）' : '↗');
+        mark.title = entry.broken ? 'リンク先が見つかりません' : 'ショートカット（元のファイルは別の場所にあります）';
+        row.appendChild(mark);
+      }
       const more = h('button', 'tree-more', '…');
       more.type = 'button';
       more.setAttribute('aria-label', `${entry.name} のメニュー`);
@@ -161,9 +170,14 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
         openMenu(entry, folderId);
       });
       row.appendChild(more);
-      row.addEventListener('click', () => (isFolder ? toggleFolder(entry) : onOpen(entry)));
+      row.addEventListener('click', () => {
+        if (entry.broken) toast(`リンク先が見つかりません: ${entry.name}`, { error: true });
+        else if (loop) toast('このショートカットは、いま開いているフォルダを指しています');
+        else if (isFolder) toggleFolder(entry);
+        else onOpen(entry);
+      });
       li.appendChild(row);
-      if (isFolder && expanded.has(entry.id)) li.appendChild(renderList(entry.id, depth + 1));
+      if (isFolder && !loop && expanded.has(entry.id)) li.appendChild(renderList(entry.id, depth + 1, new Set([...open, entry.id])));
       ul.appendChild(li);
     }
     return ul;
@@ -184,7 +198,7 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
 
   async function openMenu(entry, parentId) {
     let extra = [];
-    if (menuItems) {
+    if (menuItems && !entry.duplicate && !entry.broken) {
       try {
         extra = await menuItems(entry, parentId);
       } catch {
@@ -196,7 +210,7 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
       choices: [
         ...extra.map((x, i) => ({ label: x.label, value: `extra:${i}` })),
         { label: '名前を変更', value: 'rename' },
-        { label: '削除（ゴミ箱へ）', value: 'delete', variant: 'danger' },
+        { label: entry.shortcutId || entry.broken ? 'ショートカットを削除' : '削除（ゴミ箱へ）', value: 'delete', variant: 'danger' },
       ],
     });
     if (choice === 'rename') await renameEntry(entry, parentId);
@@ -223,12 +237,14 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
     const newName = isFolder ? input : withMd(input);
     if (newName === entry.name) return;
     try {
-      const updated = await drive.rename(entry.id, newName);
+      // ショートカットは、ショートカット自体の名前だけを変える（元のファイルの名前は変えない。§18）
+      const updated = await drive.rename(entry.shortcutId || entry.id, newName);
       meta.invalidate(entry.id);
-      vaultChanged({ type: 'rename', id: entry.id, name: newName, oldName: entry.name, parentId, isFolder });
+      const shown = !(entry.shortcutId && entry.duplicate) && !entry.broken;
+      if (shown) vaultChanged({ type: 'rename', id: entry.id, name: newName, oldName: entry.name, parentId, isFolder });
       await loadFolder(parentId, true);
       render();
-      onRenamed({ ...entry, ...updated, name: newName });
+      if (shown) onRenamed({ ...entry, ...updated, id: entry.id, name: newName });
     } catch (e) {
       toast(`名前の変更に失敗しました: ${e.message}`, { error: true });
     }
@@ -236,15 +252,33 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
 
   async function deleteEntry(entry, parentId) {
     const isFolder = entry.mimeType === FOLDER_MIME;
+    const isLink = !!(entry.shortcutId || entry.broken);
+    let message = `「${entry.name}」をゴミ箱に移動しますか？${isFolder ? '（中身も一緒に移動します）' : ''}`;
+    if (isLink) message = `ショートカット「${entry.name}」を削除しますか？元の${isFolder ? 'フォルダ' : 'ファイル'}は残ります。`;
+    else {
+      try {
+        const chain = await meta.chain(parentId, root.id);
+        if (chain && chain.some((f) => f.shortcutId)) message += '\nショートカット先のフォルダにある元のファイルが削除されます。';
+      } catch {
+        /* 場所が確かめられなくても、通常の確認は出す */
+      }
+    }
     const ok = await confirmDialog({
       title: '削除の確認',
-      message: `「${entry.name}」をゴミ箱に移動しますか？${isFolder ? '（中身も一緒に移動します）' : ''}`,
+      message,
       okLabel: '削除',
       danger: true,
     });
     if (!ok) return;
     try {
-      await drive.trash(entry.id);
+      await drive.trash(entry.shortcutId || entry.id);
+      if (entry.broken || (entry.shortcutId && entry.duplicate)) {
+        // 同じものがほかの場所にも見えている（またはリンク切れ）。この行だけを消す
+        await loadFolder(parentId, true);
+        render();
+        toast('ショートカットを削除しました');
+        return;
+      }
       children.delete(entry.id);
       expanded.delete(entry.id);
       meta.invalidate(entry.id);
@@ -253,7 +287,7 @@ export function createTree({ treeEl, resultsEl, browseEl = treeEl, searchEl, but
       await loadFolder(parentId, true);
       render();
       onDeleted(entry);
-      toast('ゴミ箱に移動しました');
+      toast(isLink ? 'ショートカットを削除しました' : 'ゴミ箱に移動しました');
     } catch (e) {
       toast(`削除に失敗しました: ${e.message}`, { error: true });
     }

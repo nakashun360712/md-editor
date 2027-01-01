@@ -37,6 +37,7 @@ js/links.js           … Obsidian リンクの解析・解決・補完の並べ
 js/vault-index.js     … vault 全体の索引と .obsidian/app.json の読み込み（§12.1, §12.5）
 js/link-completion.js … エディタの `[[` / `#` 補完ポップアップ（§12.4, §15.5）
 js/outside.js         … vault の外にあるファイルの検索とセッションキャッシュ（§13）
+js/shortcuts.js       … ドライブのショートカットをリンク先として扱う層（§18）
 js/merge.js           … 行単位の差分・三方向マージ・カーソル位置の移動（純粋関数。§14）
 js/tags.js            … タグと frontmatter の解析・補完の並べ替え（純粋関数。§15）
 js/tag-index.js       … 全ノートのタグの索引（差分読み込みと localStorage のキャッシュ。§15.2）
@@ -47,7 +48,7 @@ js/pin-panel.js       … サイドバーのピン留め欄（§16.3）
 js/print.js           … PDF 書き出し（印刷）の補助：保存名の決定・画像の読み込み待ち・print の呼び出し（§17）
 js/export-html.js     … プレビューの DOM から Google ドキュメント取り込み用の HTML を作る（iOS の PDF 作成。§17.5）
 js/pdf-drive.js       … Drive で HTML を PDF に変換・一時ファイルの削除と後始末・共有シート（iOS の PDF 作成。§17.5）
-tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs, tests/merge.test.mjs, tests/tags.test.mjs, tests/tag-index.test.mjs, tests/bookmarks.test.mjs, tests/pins.test.mjs, tests/outside.test.mjs, tests/print.test.mjs, tests/export-html.test.mjs, tests/pdf-drive.test.mjs, tests/drive-api.test.mjs, tests/mock-drive.test.mjs … `node --test tests/*.test.mjs` で実行
+tests/md-utils.test.mjs, tests/daily.test.mjs, tests/links.test.mjs, tests/vault-index.test.mjs, tests/merge.test.mjs, tests/tags.test.mjs, tests/tag-index.test.mjs, tests/bookmarks.test.mjs, tests/pins.test.mjs, tests/outside.test.mjs, tests/shortcuts.test.mjs, tests/print.test.mjs, tests/export-html.test.mjs, tests/pdf-drive.test.mjs, tests/drive-api.test.mjs, tests/mock-drive.test.mjs … `node --test tests/*.test.mjs` で実行
 docs/SETUP.md         … Google Cloud と GitHub Pages の設定手順（日本語、ユーザー向け）
 ```
 
@@ -517,3 +518,17 @@ Obsidian と同じ書き方のタグを扱う。本文の `#タグ` と、frontm
 - **見た目が Mac と違う**：Mac の印刷用 CSS ではなく Google ドキュメントの取り込みで組むため、余白、フォント、表や引用の見た目は Mac の PDF と一致しない。
 - **未確認**：変換結果の見た目と、iOS の共有シートの動作は、実機で未確認。
 - **デモモード**：mock-drive の `createTempDoc` などは一時ファイルを nodes と別の Map に持ち、一覧や検索には出さない。`exportDocPdf` は最小の PDF を返す。`window.__mockDrive.tempDocs()` で残っている一時ファイル、`window.__mockDrive.lastTempHtml()` で最後に渡された HTML を見られる。
+
+## 18. ドライブのショートカット（v1.7）
+
+ルートフォルダの外にある `.md` やフォルダを、Google ドライブの「ショートカット」をルートの中に置くだけで表示・編集できるようにする。
+
+- `withShortcuts(drive)`（js/shortcuts.js）が drive.js / mock-drive.js を包む。一覧・検索のエントリは **id がリンク先**、**名前と親がショートカット**のものになり、`shortcutId` が付く。本文の読み書き・競合検出・下書きはリンク先に対して行う（元のファイルに保存される）。
+- `getMetadata(リンク先)` も名前と親を置き場所のものに差し替えるので、ルート配下の判定・検索・ピン留め・タグ・`[[リンク]]` はそのまま動く。
+- 名前変更と削除は**ショートカット自体**に対して行い、元のファイルは変えない。ただし、フォルダのショートカットの**中にある**ファイルは元のファイルそのものなので、名前変更・削除は元に及ぶ（削除の確認にその旨を出す）。
+- リンク先がルートの中にある、または同じリンク先が複数の場所に見える場合は `duplicate` を付け、索引には1つだけ入れる。ルートの中の実際の場所を優先し、外のものは最初に見つけた場所を使う。
+- リンク先が無い・ゴミ箱・権限なしは `broken`。ツリーに「（リンク切れ）」と出し、開かない。
+- ショートカットが親のフォルダを指していても、索引・ツリーは同じフォルダを繰り返したどらない。
+- ツリーではショートカットに「↗」を付ける。リンク先が `.md` なのにショートカットの名前に `.md` が無ければ、補って表示する。
+- ルートフォルダの選択画面では、ショートカットを出さない。
+- 制限：ドライブの中にあるものだけが対象。直接ショートカットを置いたノートでは、相対パスの画像はショートカットの置き場所から探すので表示されないことがある（フォルダごとショートカットにすれば表示される）。

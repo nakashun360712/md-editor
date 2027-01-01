@@ -1,6 +1,7 @@
 // DOM に依存しない純粋関数群（node --test でテストする）
 
 export const FOLDER_MIME = 'application/vnd.google-apps.folder';
+export const SHORTCUT_MIME = 'application/vnd.google-apps.shortcut';
 
 // リスト行: インデント / 記号 / (タスク) / 本文
 const LIST_RE = /^(\s*)([-*+]|\d+[.)])[ \t]+(\[[ xX]\][ \t]+)?(.*)$/;

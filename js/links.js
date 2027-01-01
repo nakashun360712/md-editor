@@ -321,6 +321,28 @@ export function driveFileId(href) {
   return id && /^[\w-]+$/.test(id) ? id : null;
 }
 
+/** フォルダの URL からフォルダ ID を取り出す。フォルダの URL でなければ null */
+export function driveFolderId(href) {
+  const m = /^https:\/\/drive\.google\.com\/drive\/(?:u\/\d+\/)?folders\/([\w-]+)/.exec(String(href));
+  return m ? m[1] : null;
+}
+
+const LINK_FILE_RE = /\.link\.md$/i;
+
+/** リンク用ファイル（§22）の名前か */
+export const isLinkFileName = (name) => LINK_FILE_RE.test(name);
+/** `旅行.link.md` → `旅行` */
+export const linkFileBase = (name) => name.replace(LINK_FILE_RE, '');
+
+/** リンク用ファイルの本文から、最初に出てくるドライブのファイル / フォルダの ID を取り出す。無ければ null */
+export function linkFileTarget(text) {
+  for (const [url] of String(text).matchAll(/https:\/\/drive\.google\.com\/[^\s<>()[\]"'`]+/g)) {
+    const id = driveFileId(url) || driveFolderId(url);
+    if (id) return id;
+  }
+  return null;
+}
+
 // ---------- vault の外にあるファイル（§13） ----------
 
 /**

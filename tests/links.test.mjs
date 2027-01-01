@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   normKey, fileKind, parseLink, linkLabel, extractLinks, makeIndex, resolveLink,
   detectLinkTrigger, insertTextFor, rankCompletions, findHeadingLine, headingMatches, headingTargetKey,
-  parseAppConfig, attachmentPlan, relativeSegments, buildImageLink, driveFileId,
+  parseAppConfig, attachmentPlan, relativeSegments, buildImageLink, driveFileId, driveFolderId, linkFileTarget,
 } from '../js/links.js';
 
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -290,4 +290,14 @@ test('driveFileId: ドライブのファイルの URL だけから ID を取り�
     'メモ.md',
     '',
   ]) assert.equal(driveFileId(u), null, u);
+});
+
+test('driveFolderId / linkFileTarget: 本文の最初のドライブの URL（§22）', () => {
+  assert.equal(driveFolderId('https://drive.google.com/drive/folders/1s8V3w5?usp=sharing'), '1s8V3w5');
+  assert.equal(driveFolderId('https://drive.google.com/drive/u/0/folders/ab-C_1'), 'ab-C_1');
+  assert.equal(driveFolderId('https://example.com/drive/folders/x'), null);
+  assert.equal(linkFileTarget('[旅行](https://drive.google.com/drive/folders/F1)\n'), 'F1');
+  assert.equal(linkFileTarget('説明 https://example.com/a\n<https://drive.google.com/file/d/N1/view> https://drive.google.com/file/d/N2/view'), 'N1');
+  assert.equal(linkFileTarget('まだ何もない'), null);
+  assert.equal(linkFileTarget(''), null);
 });

@@ -141,7 +141,9 @@ async function startMain(rawDrive) {
     if (!d || !root) throw new Error('ノートが開かれていません');
     const chain = await chainOrNull(d.parentId);
     const names = chain ? chain.map((c) => c.name) : [];
-    return { rootId: root.id, baseId: chain ? null : d.parentId, folderId: d.parentId, names, notePath: [...names, d.name].join('/') };
+    // ショートカットで見えているノートの相対リンク・画像は、元のファイルのあるフォルダから探す（§18）
+    const baseId = drive.placeOf(d.id) ? await drive.realParentOf(d.id).catch(() => null) : chain ? null : d.parentId;
+    return { rootId: root.id, baseId, folderId: d.parentId, names, notePath: [...names, d.name].join('/') };
   };
 
   function renderNow() {

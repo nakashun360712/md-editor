@@ -390,6 +390,13 @@ const today = tp.file.title;
 - PDF（ドライブで開く）: [外部資料](https://drive.google.com/file/d/demo-outside-pdf/view)
 - フォルダ（ドライブで開く）: [旅行](https://drive.google.com/drive/folders/demo-travel)
 `);
+  // リンク用ファイル（§22）
+  note('demo-lf-note', '行き先メモ.link.md', 'demo-daily', '[おすすめの行き先](https://drive.google.com/file/d/demo-article/view)\n');
+  note('demo-lf-folder', '旅行の資料.link.md', 'demo-root', '[旅行](https://drive.google.com/drive/folders/demo-travel2)\n');
+  folder('demo-travel2', '50_旅行', 'root');
+  note('demo-t2-a', '京都.md', 'demo-travel2', '# 京都\n');
+  folder('demo-t2-sub', '2027', 'demo-travel2');
+  note('demo-t2-b', '沖縄.md', 'demo-t2-sub', '# 沖縄\n');
   shortcut('demo-sc-note', '外部ノート.md', 'demo-root', 'demo-ext-note');
   shortcut('demo-sc-folder', '共有プロジェクト', 'demo-root', 'demo-ext-folder');
   shortcut('demo-sc-broken', 'リンク切れ.md', 'demo-research', 'demo-no-such-file');

@@ -8,7 +8,9 @@ import { FOLDER_MIME, SHORTCUT_MIME } from '../js/md-utils.js';
 
 function fakeDrive(rows) {
   const nodes = new Map();
+  const texts = new Map();
   for (const [id, name, parent, kind, target] of rows) {
+    texts.set(id, kind === 'url' ? target : '');
     nodes.set(id, {
       id, name, parents: parent ? [parent] : [], trashed: false, headRevisionId: `r-${id}`,
       mimeType: kind === 'dir' ? FOLDER_MIME : kind === 'link' ? SHORTCUT_MIME : 'text/markdown',
@@ -21,8 +23,14 @@ function fakeDrive(rows) {
     return nodes.get(id);
   };
   const live = () => [...nodes.values()].filter((n) => !n.trashed);
-  return {
+  const raw = {
     nodes,
+    texts,
+    reads: 0,
+    async readText(id) {
+      raw.reads++;
+      return texts.get(id);
+    },
     listed: [],
     async listChildren(id) {
       this.listed?.push(id);
@@ -45,6 +53,7 @@ function fakeDrive(rows) {
       return { id };
     },
   };
+  return raw;
 }
 
 const BASE = [
@@ -164,4 +173,48 @@ test('findChild：ショートカットのノートとフォルダを、リン�
 test('.md の無いショートカット名には .md を補う', async () => {
   const { drive } = setup([['s', '外 のショートカット', 'root', 'link', 'out']]);
   assert.ok((await drive.listChildren('root')).some((x) => x.name === '外 のショートカット.md'));
+});
+
+const file = (id) => `[x](https://drive.google.com/file/d/${id}/view)`;
+const dir = (id) => `[x](https://drive.google.com/drive/folders/${id})`;
+
+test('リンク用ファイル（§22）：ノートとフォルダがショートカットと同じに見え、索引・検索に入る', async () => {
+  const { raw, drive } = setup([['l', '旅.link.md', 'sub', 'url', file('out')], ['d', '外部.link.md', 'root', 'url', dir('deep')]]);
+  const e = (await drive.listChildren('sub')).find((x) => x.shortcutId === 'l');
+  assert.deepEqual([e.id, e.name, e.parents], ['out', '旅.md', ['sub']]);
+  assert.deepEqual(await paths(drive), ['deep:外部', 'in:研究/中.md', 'out:研究/旅.md', 'plan:外部/計画.md', 'sub:研究']);
+  assert.ok((await drive.search('x')).every((f) => f.id !== 'l' && f.id !== 'd'));
+  const before = raw.reads;
+  await paths(drive);
+  assert.equal(raw.reads, before); // 変わっていなければ本文を読み直さない
+});
+
+test('リンク用ファイル：名前変更は .link.md を保ち、削除しても元は残る', async () => {
+  const { raw, drive } = setup([['l', '旅.link.md', 'root', 'url', file('out')], ['d', '外部.link.md', 'root', 'url', dir('deep')]]);
+  await drive.listChildren('root');
+  await drive.rename('l', '新.md');
+  await drive.rename('d', '新外部');
+  assert.deepEqual([raw.nodes.get('l').name, raw.nodes.get('d').name], ['新.link.md', '新外部.link.md']);
+  assert.deepEqual([drive.placeOf('out').name, drive.placeOf('deep').name], ['新.md', '新外部']);
+  await drive.trash('l');
+  assert.deepEqual([raw.nodes.get('out').name, raw.nodes.get('out').trashed, drive.placeOf('out')], ['外.md', false, null]);
+});
+
+test('リンク用ファイル：URL が無い・リンク先が無い・リンク先を書き換えた', async () => {
+  const { raw, drive } = setup([['e', '空.link.md', 'root', 'url', 'まだ'], ['b', '切.link.md', 'root', 'url', file('none')], ['l', '旅.link.md', 'root', 'url', file('out')]]);
+  const get = async (id) => (await drive.listChildren('root')).find((x) => x.id === id);
+  assert.deepEqual([(await get('e')).name, (await get('e')).broken], ['空.link.md', undefined]);
+  assert.deepEqual([(await get('b')).name, (await get('b')).broken], ['切.md', true]);
+  raw.texts.set('l', file('plan'));
+  raw.nodes.get('l').headRevisionId = 'r2';
+  assert.equal((await get('plan')).name, '旅.md');
+  assert.equal(drive.placeOf('out'), null);
+});
+
+test('リンク用ファイル：findChild でも見つかる', async () => {
+  const { drive } = setup([['l', '旅.link.md', 'root', 'url', file('out')], ['d', '外部.link.md', 'root', 'url', dir('ext')], ['e', '空.link.md', 'root', 'url', '']]);
+  assert.equal((await drive.findChild('root', '旅.md')).id, 'out');
+  assert.equal((await drive.findChild('root', '外部', { folder: true })).id, 'ext');
+  assert.equal(await drive.findChild('root', '外部.md'), null);
+  assert.equal(await drive.findChild('root', '空.md'), null);
 });

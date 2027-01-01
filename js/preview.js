@@ -32,7 +32,7 @@ const TASK_DISABLED_NOTICE = 'このノートではプレビューのチェッ�
  * @param {HTMLElement} o.el 描画先
  * @param {object} o.drive
  * @param {() => Promise<{rootId: string, baseId?: string, folderId: string, names: string[], notePath: string}>} o.getContext
- *   baseId は vault の外のノートのときだけ、そのノートのフォルダ（§19）
+ *   baseId は vault の外にあるノートのときだけ、そのファイルが実際にあるフォルダ（§18, §19）
  *   現在のノートのフォルダ情報（names はルートからそのフォルダまでのフォルダ名、notePath はルートからのノートのパス）
  * @param {(lineIndex: number, renderedSource: string) => void} o.onToggleTask タスクが押された（ソースの行番号と、描画に使ったソース）
  * @param {(entry, opts?: {heading?: string}) => void} o.onOpenNote [[リンク]] で見つかったノート（heading は `#見出し` 付きのとき）
@@ -65,13 +65,14 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
 
   /** 標準形式の相対パス画像 → objectURL（見つからなければ null） */
   async function resolveRelativeImage(ref, ctx) {
-    const segs = resolveRelativePath(ctx.names, ref);
-    if (!segs.length) return null;
-    // vault の外のノートは、そのノートのフォルダから先に探す（§19）
-    if (ctx.baseId) {
-      const url = await relativeImageFrom(ctx.baseId, segs).catch(() => null);
+    // vault の外にあるノートは、元のファイルのあるフォルダから先に探す（§18, §19）
+    const near = ctx.baseId ? resolveRelativePath([], ref) : [];
+    if (near.length) {
+      const url = await relativeImageFrom(ctx.baseId, near).catch(() => null);
       if (url) return url;
     }
+    const segs = resolveRelativePath(ctx.names, ref);
+    if (!segs.length) return null;
     return relativeImageFrom(ctx.rootId, segs);
   }
 
@@ -687,7 +688,7 @@ export function createPreview({ el, drive, getContext, onToggleTask, onOpenNote,
       const ctx = await getContext();
       const segs = resolveRelativePath(ctx.names, href);
       if (!segs.length) throw new Error('empty');
-      let found = ctx.baseId ? await findNoteByPath(segs, ctx.baseId).catch(() => null) : null;
+      let found = ctx.baseId ? await findNoteByPath(resolveRelativePath([], href), ctx.baseId).catch(() => null) : null;
       if (!found) found = await findNoteByPath(segs, ctx.rootId);
       if (!found) {
         const base = segs[segs.length - 1];
